@@ -3,9 +3,12 @@
  *
  * URL: /projection/:id?fontSize=3
  *   id       — church ID (passed by OperatorPage)
- *   fontSize — 1-5 scale (optional, default 3); maps to clamp sizes below
+ *   fontSize — 1-5 scale (optional, default 3)
  *
- * No login required. Subscribes to live_sessions via Supabase realtime.
+ * Content types (via BroadcastChannel or Supabase realtime):
+ *   verse        — Bible passage (existing)
+ *   song         — worship song section (lyrics)
+ *   announcement — custom title + body slide
  */
 
 import { useState, useEffect } from 'react';
@@ -13,11 +16,11 @@ import { useParams, useSearchParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 
 const FONT_CLAMP = [
-  'clamp(1.1rem, 2.5vw, 2.8rem)',   // 1 – small
-  'clamp(1.4rem, 3vw,  3.5rem)',    // 2
-  'clamp(1.8rem, 4.5vw, 5rem)',     // 3 – default
-  'clamp(2.2rem, 5.5vw, 6rem)',     // 4
-  'clamp(2.6rem, 7vw,   7.5rem)',   // 5 – large
+  'clamp(1.1rem, 2.5vw, 2.8rem)',
+  'clamp(1.4rem, 3vw,  3.5rem)',
+  'clamp(1.8rem, 4.5vw, 5rem)',
+  'clamp(2.2rem, 5.5vw, 6rem)',
+  'clamp(2.6rem, 7vw,   7.5rem)',
 ];
 const REF_CLAMP = [
   'clamp(0.7rem, 1.2vw, 1.4rem)',
@@ -28,29 +31,34 @@ const REF_CLAMP = [
 ];
 
 export default function ProjectionPage() {
-  const { id: churchId }  = useParams();
-  const [params]          = useSearchParams();
-  const fsSetting         = Math.min(5, Math.max(1, parseInt(params.get('fontSize') || '3', 10)));
+  const { id: churchId } = useParams();
+  const [params]         = useSearchParams();
+  const fsSetting = Math.min(5, Math.max(1, parseInt(params.get('fontSize') || '3', 10)));
 
   const [church,  setChurch]  = useState(null);
-  const [verse,   setVerse]   = useState(null);
+  const [content, setContent] = useState(null); // { type, ...fields }
   const [visible, setVisible] = useState(false);
 
-  // BroadcastChannel — receives verses from the operator tab instantly (works in local mode too)
+  // BroadcastChannel — instant updates from operator tab (works in local mode)
   useEffect(() => {
     const bc = new BroadcastChannel('bible-live');
     bc.onmessage = ({ data }) => {
       if (data.type === 'clear') {
         setVisible(false);
-        setTimeout(() => setVerse(null), 500);
+        setTimeout(() => setContent(null), 500);
       } else if (data.type === 'verse') {
-        show(data.verse);
+        show({ type: 'verse', ...data.verse });
+      } else if (data.type === 'song') {
+        show({ type: 'song', title: data.title, artist: data.artist, sectionLabel: data.sectionLabel, lyrics: data.lyrics });
+      } else if (data.type === 'announcement') {
+        show({ type: 'announcement', title: data.title, body: data.body });
       }
     };
     return () => bc.close();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Supabase realtime — for cloud mode (remote projection screens)
   useEffect(() => {
     let channel = null;
 
@@ -62,7 +70,7 @@ export default function ProjectionPage() {
       const { data: ls } = await supabase
         .from('live_sessions').select('*').eq('church_id', churchId).maybeSingle();
       if (ls && !ls.is_cleared && ls.verse_reference) {
-        show({ text: ls.verse_text, reference: ls.verse_reference, translationName: ls.translation_name, verses: ls.verses ?? [] });
+        show({ type: 'verse', text: ls.verse_text, reference: ls.verse_reference, translationName: ls.translation_name, verses: ls.verses ?? [] });
       }
 
       channel = supabase
@@ -74,9 +82,9 @@ export default function ProjectionPage() {
           const row = payload.new;
           if (row.is_cleared) {
             setVisible(false);
-            setTimeout(() => setVerse(null), 500);
+            setTimeout(() => setContent(null), 500);
           } else if (row.verse_reference) {
-            show({ text: row.verse_text, reference: row.verse_reference, translationName: row.translation_name, verses: row.verses ?? [] });
+            show({ type: 'verse', text: row.verse_text, reference: row.verse_reference, translationName: row.translation_name, verses: row.verses ?? [] });
           }
         })
         .subscribe();
@@ -86,65 +94,107 @@ export default function ProjectionPage() {
     return () => { if (channel) supabase.removeChannel(channel); };
   }, [churchId]);
 
-  function show(v) {
+  function show(c) {
     setVisible(false);
-    setTimeout(() => { setVerse(v); setVisible(true); }, 400);
+    setTimeout(() => { setContent(c); setVisible(true); }, 400);
   }
 
   const gold    = church?.primary_color || '#d4af37';
   const bg      = church?.bg_color      || '#0d1b2a';
   const textCol = church?.text_color    || '#f5ead6';
-  const isMulti = verse?.verses?.length > 1;
 
   const fontClamp = FONT_CLAMP[fsSetting - 1];
   const refClamp  = REF_CLAMP[fsSetting - 1];
+
+  const transition = {
+    opacity:    visible ? 1 : 0,
+    transform:  visible ? 'translateY(0) scale(1)' : 'translateY(18px) scale(0.98)',
+    transition: 'opacity 0.5s ease, transform 0.5s ease',
+  };
 
   return (
     <div
       className="min-h-screen flex items-center justify-center overflow-hidden select-none"
       style={{ background: bg, color: textCol }}
     >
-      {/* ── Verse content ──────────────────────────────────── */}
-      <div
-        className="text-center px-16 max-w-[88vw] w-full transition-all"
-        style={{
-          opacity:    visible ? 1 : 0,
-          transform:  visible ? 'translateY(0) scale(1)' : 'translateY(18px) scale(0.98)',
-          transition: 'opacity 0.5s ease, transform 0.5s ease',
-        }}
-      >
-        {verse ? (
-          <>
-            <p className="font-sans font-semibold tracking-widest mb-3"
-               style={{ fontSize: refClamp, color: gold }}>
-              {verse.reference}
-            </p>
-            <p className="font-sans uppercase tracking-widest mb-10"
-               style={{ fontSize: `clamp(0.55rem, 0.9vw, 0.9rem)`, color: '#3a4a5a' }}>
-              {verse.translationName}
-            </p>
+      <div className="text-center px-16 max-w-[88vw] w-full" style={transition}>
 
-            {isMulti ? (
-              <div className="space-y-5 font-serif leading-relaxed"
-                   style={{ fontSize: fontClamp }}>
-                {verse.verses.map(v => (
-                  <p key={v.verseNumber}>
-                    <sup style={{ fontSize: '0.42em', verticalAlign: 'super', marginRight: '0.35em', color: '#6a7a8a' }}>
-                      {v.verseNumber}
-                    </sup>
-                    {v.text}
-                  </p>
-                ))}
-              </div>
-            ) : (
-              <p className="font-serif leading-relaxed"
-                 style={{ fontSize: fontClamp }}>
-                "{verse.text}"
+        {/* ── Verse ──────────────────────────────────────────── */}
+        {content?.type === 'verse' && (() => {
+          const isMulti = content.verses?.length > 1;
+          return (
+            <>
+              <p className="font-sans font-semibold tracking-widest mb-3"
+                 style={{ fontSize: refClamp, color: gold }}>
+                {content.reference}
+              </p>
+              <p className="font-sans uppercase tracking-widest mb-10"
+                 style={{ fontSize: 'clamp(0.55rem, 0.9vw, 0.9rem)', color: '#3a4a5a' }}>
+                {content.translationName}
+              </p>
+              {isMulti ? (
+                <div className="space-y-5 font-serif leading-relaxed" style={{ fontSize: fontClamp }}>
+                  {content.verses.map(v => (
+                    <p key={v.verseNumber}>
+                      <sup style={{ fontSize: '0.42em', verticalAlign: 'super', marginRight: '0.35em', color: '#6a7a8a' }}>
+                        {v.verseNumber}
+                      </sup>
+                      {v.text}
+                    </p>
+                  ))}
+                </div>
+              ) : (
+                <p className="font-serif leading-relaxed" style={{ fontSize: fontClamp }}>
+                  "{content.text}"
+                </p>
+              )}
+            </>
+          );
+        })()}
+
+        {/* ── Song ───────────────────────────────────────────── */}
+        {content?.type === 'song' && (
+          <>
+            <p className="font-sans font-semibold tracking-widest mb-1"
+               style={{ fontSize: refClamp, color: gold }}>
+              {content.title}
+            </p>
+            {content.sectionLabel && (
+              <p className="font-sans uppercase tracking-widest mb-10"
+                 style={{ fontSize: 'clamp(0.55rem, 0.9vw, 0.9rem)', color: '#3a4a5a' }}>
+                {content.sectionLabel}
+              </p>
+            )}
+            <p className="font-serif leading-relaxed whitespace-pre-line" style={{ fontSize: fontClamp }}>
+              {content.lyrics}
+            </p>
+            {content.artist && (
+              <p className="font-sans mt-10 uppercase tracking-widest"
+                 style={{ fontSize: 'clamp(0.5rem, 0.8vw, 0.8rem)', color: '#2a3a4a' }}>
+                {content.artist}
               </p>
             )}
           </>
-        ) : (
-          /* Idle — shown only when no verse is live */
+        )}
+
+        {/* ── Announcement ───────────────────────────────────── */}
+        {content?.type === 'announcement' && (
+          <>
+            <p className="font-sans font-bold tracking-wide mb-8"
+               style={{ fontSize: `clamp(2rem, 5vw, 5.5rem)`, color: gold }}>
+              {content.title}
+            </p>
+            {content.body && (
+              <p className="font-serif leading-relaxed whitespace-pre-line"
+                 style={{ fontSize: `clamp(1.2rem, 3vw, 3rem)`, color: textCol }}>
+                {content.body}
+              </p>
+            )}
+          </>
+        )}
+
+        {/* ── Idle ───────────────────────────────────────────── */}
+        {!content && (
           <div style={{ opacity: 0.18 }}>
             {church?.logo_url
               ? <img src={church.logo_url} alt={church?.name}
@@ -159,17 +209,15 @@ export default function ProjectionPage() {
         )}
       </div>
 
-      {/* ── LIVE indicator ─────────────────────────────────── */}
+      {/* LIVE indicator */}
       <div className="fixed top-4 right-4 flex items-center gap-1.5 bg-black/40 backdrop-blur-sm px-2.5 py-1 rounded-full pointer-events-none">
         <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
         <span className="font-sans text-[10px] font-bold uppercase tracking-widest text-red-400">Live</span>
       </div>
 
-      {/* ── Watermark ──────────────────────────────────────── */}
-      <div
-        className="fixed bottom-5 right-7 font-sans uppercase tracking-widest"
-        style={{ fontSize: '0.55rem', color: '#16222e' }}
-      >
+      {/* Watermark */}
+      <div className="fixed bottom-5 right-7 font-sans uppercase tracking-widest"
+           style={{ fontSize: '0.55rem', color: '#16222e' }}>
         {church?.name || 'Bible Display'}
       </div>
     </div>

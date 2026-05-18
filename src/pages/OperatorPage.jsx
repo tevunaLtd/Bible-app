@@ -28,6 +28,7 @@ import CrossReferencePanel   from '../components/CrossReferencePanel';
 import DisambiguationModal   from '../components/DisambiguationModal';
 import SelectionPopup        from '../components/SelectionPopup';
 import ProjectionPreview     from '../components/ProjectionPreview';
+import SchedulePanel         from '../components/SchedulePanel';
 
 export default function OperatorPage() {
   const { profile, church, signOut, isLocalMode } = useAuth();
@@ -570,7 +571,16 @@ export default function OperatorPage() {
     setTimeout(() => window.location.reload(), 800);
   }
 
-  const TAB_LABELS    = { display: 'Verse', crossrefs: 'Cross-Refs', history: 'History', transcript: 'Transcript' };
+  const broadcast = useCallback((msg) => {
+    broadcastRef.current?.postMessage(msg);
+  }, []);
+
+  function scheduleLoadVerse(ref) {
+    setActiveTab('display');
+    loadAndDisplayVerse(ref);
+  }
+
+  const TAB_LABELS = { schedule: 'Schedule', display: 'Verse', crossrefs: 'Cross-Refs', history: 'History', transcript: 'Transcript' };
   const DISPLAY_MODES = { projection: 'Projection', sidepanel: 'Side Panel', mobile: 'Mobile' };
 
   return (
@@ -758,6 +768,15 @@ export default function OperatorPage() {
           </div>
 
           <div className="flex-1 overflow-y-auto p-4 flex flex-col">
+
+            {/* Schedule tab */}
+            {activeTab === 'schedule' && (
+              <SchedulePanel
+                onLoadVerse={scheduleLoadVerse}
+                onBroadcast={broadcast}
+                colors={colors}
+              />
+            )}
 
             {/* Verse tab */}
             {activeTab === 'display' && (
