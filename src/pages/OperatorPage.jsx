@@ -70,6 +70,8 @@ export default function OperatorPage() {
   const [selectionPopup,   setSelectionPopup]   = useState(null);
   const [projFontSize,     setProjFontSize]     = useState(3);
   const [isProjecting,     setIsProjecting]     = useState(false);
+  const [toast,            setToast]            = useState(null);
+  const toastTimerRef = useRef(null);
 
   // ── Refs ──────────────────────────────────────────────────
   const recognitionRef      = useRef(null);
@@ -215,20 +217,52 @@ export default function OperatorPage() {
     }
   }, [church, sermon]);
 
+  // ── Toast notification ────────────────────────────────────
+  function showToast(msg) {
+    setToast(msg);
+    clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 2500);
+  }
+
+  // ── Translation voice command detection ───────────────────
+  // Matches "switch to KJV", "use King James", "change to World English", etc.
+  // No API call — pure pattern matching against the available translation list.
+  const SWITCH_INTENT = /\b(switch|change|use|go\s+to|read\s+in|read\s+that\s+in|read\s+it\s+in|set|select|try)\b/i;
+  const SKIP_WORDS    = new Set(['version', 'translation', 'bible', 'the', 'standard', 'international', 'literal', 'basic']);
+
+  function detectTranslationCommand(text) {
+    if (!SWITCH_INTENT.test(text)) return null;
+    const lower = text.toLowerCase();
+
+    for (const t of translations) {
+      // Abbreviation match — highest priority (e.g. "KJV", "WEB", "ASV")
+      if (new RegExp(`\\b${t.abbreviation.toLowerCase()}\\b`).test(lower)) return t;
+    }
+    for (const t of translations) {
+      // Name-word match: require at least 1 significant word from the translation name
+      const words = t.name.toLowerCase().split(/\s+/).filter(w => w.length > 3 && !SKIP_WORDS.has(w));
+      if (words.length > 0 && words.some(w => lower.includes(w))) return t;
+    }
+    return null;
+  }
+
   // ── Load and display verse ────────────────────────────────
-  const loadAndDisplayVerse = useCallback(async (ref) => {
+  // translationOverride lets callers (e.g. voice translation switch) pass a
+  // translation directly without waiting for the selectedTranslation state to settle.
+  const loadAndDisplayVerse = useCallback(async (ref, translationOverride) => {
     if (processingLockRef.current) return;
     processingLockRef.current = true;
     setIsLoadingVerse(true);
     setError(null);
+    const translation = translationOverride || selectedTranslation;
     try {
-      const result    = await fetchVerseContent(church?.apibible_key, selectedTranslation, ref.book, ref.chapter, ref.verseStart, ref.verseEnd);
+      const result    = await fetchVerseContent(church?.apibible_key, translation, ref.book, ref.chapter, ref.verseStart, ref.verseEnd);
       const reference = formatReference(ref);
       const verse = {
         book: ref.book, chapter: ref.chapter,
         verseStart: ref.verseStart, verseEnd: ref.verseEnd ?? ref.verseStart,
         text: result.text, verses: result.verses,
-        reference, translationName: selectedTranslation.name,
+        reference, translationName: translation.name,
         timestamp: Date.now(),
       };
       setCurrentVerse(verse);
@@ -305,6 +339,17 @@ export default function OperatorPage() {
   // ── NLP ───────────────────────────────────────────────────
   const processChunk = useCallback(async (chunk) => {
     if (!chunk.trim() || !anthropicKey) return;
+
+    // Check for translation switch commands — instant, no API call
+    const translationMatch = detectTranslationCommand(chunk);
+    if (translationMatch) {
+      setSelectedTranslation(translationMatch);
+      showToast(`Switched to ${translationMatch.name} (${translationMatch.abbreviation})`);
+      if (currentVerseRef.current) {
+        await loadAndDisplayVerse(currentVerseRef.current, translationMatch);
+      }
+      return;
+    }
 
     // Check for navigation commands first — no (or one) API call needed
     for (const { re, action } of NAV_PATTERNS) {
@@ -424,6 +469,16 @@ export default function OperatorPage() {
     e.preventDefault();
     const input = manualInput.trim();
     if (!input || isManualLoading) return;
+
+    // Translation switch — no Anthropic key needed
+    const translationMatch = detectTranslationCommand(input);
+    if (translationMatch) {
+      setSelectedTranslation(translationMatch);
+      showToast(`Switched to ${translationMatch.name} (${translationMatch.abbreviation})`);
+      if (currentVerseRef.current) await loadAndDisplayVerse(currentVerseRef.current, translationMatch);
+      setManualInput('');
+      return;
+    }
 
     // Navigation commands — no Anthropic key needed
     for (const { re, action } of NAV_PATTERNS) {
@@ -739,6 +794,13 @@ export default function OperatorPage() {
             </div>
             <p className="text-[#3a4a5a] font-sans text-xs">Saving reloads the page to apply the new key.</p>
           </form>
+        </div>
+      )}
+
+      {/* ── Toast ─────────────────────────────────────────────── */}
+      {toast && (
+        <div className="bg-emerald-950 border-b border-emerald-900 px-4 py-2 shrink-0">
+          <p className="text-emerald-300 font-sans text-sm">{toast}</p>
         </div>
       )}
 
