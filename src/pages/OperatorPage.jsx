@@ -30,7 +30,7 @@ import SelectionPopup        from '../components/SelectionPopup';
 import ProjectionPreview     from '../components/ProjectionPreview';
 
 export default function OperatorPage() {
-  const { profile, church, signOut } = useAuth();
+  const { profile, church, signOut, isLocalMode } = useAuth();
 
   // ── Verse state ───────────────────────────────────────────
   const [currentVerse,   setCurrentVerse]   = useState(null);
@@ -138,6 +138,13 @@ export default function OperatorPage() {
       }
     });
 
+    // In local mode there's no Supabase — just set a default sermon title
+    if (isLocalMode) {
+      const title = `Sermon — ${new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}`;
+      setSermonTitle(title);
+      return;
+    }
+
     // Create a sermon for today (or find existing one from today)
     const today = new Date().toISOString().split('T')[0];
     supabase
@@ -168,6 +175,7 @@ export default function OperatorPage() {
   const titleTimerRef = useRef(null);
   function handleTitleChange(val) {
     setSermonTitle(val);
+    if (isLocalMode) return;
     clearTimeout(titleTimerRef.current);
     titleTimerRef.current = setTimeout(async () => {
       if (sermon?.id) {
@@ -178,7 +186,7 @@ export default function OperatorPage() {
 
   // ── Push verse to live_sessions + sermon_verses ──────────
   const pushVerseToSupabase = useCallback(async (verse) => {
-    if (!church) return;
+    if (!church || isLocalMode) return;
     // live_sessions: upsert (the row is created once in SetupPage)
     await supabase.from('live_sessions').upsert({
       church_id:       church.id,
@@ -353,8 +361,19 @@ export default function OperatorPage() {
         }
       }
     };
-    rec.onerror = e => { if (e.error !== 'no-speech' && e.error !== 'aborted') setError(`Mic: ${e.error}`); };
-    rec.onend   = () => { if (recognitionRef.current === rec) try { rec.start(); } catch {} };
+    rec.onerror = e => {
+      if (e.error === 'no-speech' || e.error === 'aborted') return;
+      if (e.error === 'network') {
+        // Chrome's Web Speech API requires internet — stop gracefully
+        rec.onend = null;
+        recognitionRef.current = null;
+        setIsListening(false);
+        setError('Speech recognition requires an internet connection (Chrome sends audio to Google\'s servers). Use the manual input box instead.');
+        return;
+      }
+      setError(`Mic: ${e.error}`);
+    };
+    rec.onend = () => { if (recognitionRef.current === rec) try { rec.start(); } catch {} };
     rec.start();
     setIsListening(true);
   }, [flushChunkBuffer]);
@@ -374,7 +393,7 @@ export default function OperatorPage() {
   async function clearDisplay() {
     setCurrentVerse(null);
     broadcastRef.current?.postMessage({ type: 'clear' });
-    if (church) {
+    if (church && !isLocalMode) {
       await supabase.from('live_sessions').upsert(
         { church_id: church.id, is_cleared: true, updated_at: new Date().toISOString() },
         { onConflict: 'church_id' }
@@ -538,7 +557,7 @@ export default function OperatorPage() {
     if (anthKey)  localStorage.setItem('bible_app_anthropic_key', anthKey);
     if (bibleKey) localStorage.setItem('bible_app_apibible_key',  bibleKey);
     // Also try to save to Supabase (silently ignore if tables don't exist yet)
-    if (church?.id) {
+    if (church?.id && !isLocalMode) {
       const updates = {};
       if (anthKey)  updates.anthropic_key = anthKey;
       if (bibleKey) updates.apibible_key  = bibleKey;
