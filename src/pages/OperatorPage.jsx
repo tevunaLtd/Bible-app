@@ -1,3 +1,14 @@
+/**
+ * OperatorPage — the main operator/preacher interface.
+ *
+ * Key differences from the old single-file app:
+ *   • API keys come from church settings in Supabase (not localStorage)
+ *   • Every verse update is written to live_sessions (multi-device + congregation)
+ *   • All verses are saved to the current sermon's sermon_verses
+ *   • Congregation URL panel lets the operator share the link or open projection
+ *   • White-label colours applied from church settings
+ */
+
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
@@ -16,6 +27,7 @@ import VerseDisplay          from '../components/VerseDisplay';
 import CrossReferencePanel   from '../components/CrossReferencePanel';
 import DisambiguationModal   from '../components/DisambiguationModal';
 import SelectionPopup        from '../components/SelectionPopup';
+import ProjectionPreview     from '../components/ProjectionPreview';
 import SchedulePanel         from '../components/SchedulePanel';
 
 export default function OperatorPage() {
@@ -33,15 +45,17 @@ export default function OperatorPage() {
   const [selectedTranslation, setSelectedTranslation] = useState(FREE_TRANSLATIONS[0]);
 
   // ── Sermon ────────────────────────────────────────────────
-  const [sermon,      setSermon]      = useState(null);
+  const [sermon,     setSermon]     = useState(null); // current Supabase sermon row
   const [sermonTitle, setSermonTitle] = useState('');
 
   // ── Voice ─────────────────────────────────────────────────
-  const [isListening,     setIsListening]     = useState(false);
-  const [liveTranscript,  setLiveTranscript]  = useState('');
+  const [isListening,    setIsListening]    = useState(false);
+  const [liveTranscript, setLiveTranscript] = useState('');
   const [isProcessingNLP, setIsProcessingNLP] = useState(false);
 
   // ── UI ────────────────────────────────────────────────────
+  const [displayMode,      setDisplayMode]      = useState('projection');
+  const [activeTab,        setActiveTab]        = useState('display');
   const [manualInput,      setManualInput]      = useState('');
   const [isManualLoading,  setIsManualLoading]  = useState(false);
   const [error,            setError]            = useState(null);
@@ -59,10 +73,6 @@ export default function OperatorPage() {
   const [toast,            setToast]            = useState(null);
   const toastTimerRef = useRef(null);
 
-  // ── New dashboard UI state ────────────────────────────────
-  const [sidebarTab,   setSidebarTab]   = useState('queue');
-  const [showInputBar, setShowInputBar] = useState(false);
-
   // ── Refs ──────────────────────────────────────────────────
   const recognitionRef      = useRef(null);
   const transcriptChunksRef = useRef([]);
@@ -74,13 +84,17 @@ export default function OperatorPage() {
   const broadcastRef        = useRef(null);
   const projWindowRef       = useRef(null);
   const projCheckRef        = useRef(null);
-  currentVerseRef.current = currentVerse;
+  currentVerseRef.current = currentVerse; // always reflects latest render
 
-  // ── BroadcastChannel ─────────────────────────────────────
+  // ── BroadcastChannel — projection sync across tabs ────────
   useEffect(() => {
     const bc = new BroadcastChannel('bible-live');
     broadcastRef.current = bc;
-    return () => { bc.close(); broadcastRef.current = null; clearInterval(projCheckRef.current); };
+    return () => {
+      bc.close();
+      broadcastRef.current = null;
+      clearInterval(projCheckRef.current);
+    };
   }, []);
 
   const congUrl      = church ? `${window.location.origin}/c/${church.slug}` : '';
@@ -100,21 +114,25 @@ export default function OperatorPage() {
         clearInterval(projCheckRef.current);
       }
     }, 1000);
+    // Re-send current verse once the projection page has mounted its BroadcastChannel listener
     if (currentVerseRef.current) {
-      setTimeout(() => { broadcastRef.current?.postMessage({ type: 'verse', verse: currentVerseRef.current }); }, 1200);
+      setTimeout(() => {
+        broadcastRef.current?.postMessage({ type: 'verse', verse: currentVerseRef.current });
+      }, 1200);
     }
   }
 
-  // ── Auto-open settings if no API key ─────────────────────
+  // ── Auto-open settings if no API key found ────────────────
   useEffect(() => {
     if (!church?.anthropic_key && !localStorage.getItem('bible_app_anthropic_key')) {
       setShowSettings(true);
     }
   }, [church]);
 
-  // ── Load translations + create/load sermon ────────────────
+  // ── Load translations + create/load sermon on mount ──────
   useEffect(() => {
     if (!church) return;
+
     loadTranslationList(church.apibible_key).then(list => {
       setTranslations(list);
       if (church.default_translation) {
@@ -122,52 +140,84 @@ export default function OperatorPage() {
         if (found) setSelectedTranslation(found);
       }
     });
+
+    // In local mode there's no Supabase — just set a default sermon title
     if (isLocalMode) {
-      setSermonTitle(`Sermon — ${new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}`);
+      const title = `Sermon — ${new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}`;
+      setSermonTitle(title);
       return;
     }
+
+    // Create a sermon for today (or find existing one from today)
     const today = new Date().toISOString().split('T')[0];
-    supabase.from('sermons').select('*').eq('church_id', church.id).eq('sermon_date', today)
-      .order('created_at', { ascending: false }).limit(1)
+    supabase
+      .from('sermons')
+      .select('*')
+      .eq('church_id', church.id)
+      .eq('sermon_date', today)
+      .order('created_at', { ascending: false })
+      .limit(1)
       .then(async ({ data }) => {
-        if (data?.length) { setSermon(data[0]); setSermonTitle(data[0].title); }
-        else {
+        if (data?.length) {
+          setSermon(data[0]);
+          setSermonTitle(data[0].title);
+        } else {
           const title = `Sermon — ${new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}`;
-          const { data: newSermon } = await supabase.from('sermons').insert({ church_id: church.id, title }).select().single();
-          setSermon(newSermon); setSermonTitle(newSermon?.title ?? title);
+          const { data: newSermon } = await supabase
+            .from('sermons')
+            .insert({ church_id: church.id, title })
+            .select()
+            .single();
+          setSermon(newSermon);
+          setSermonTitle(newSermon?.title ?? title);
         }
       });
   }, [church]);
 
-  // ── Persist sermon title ──────────────────────────────────
+  // ── Persist sermon title change (debounced) ───────────────
   const titleTimerRef = useRef(null);
   function handleTitleChange(val) {
     setSermonTitle(val);
     if (isLocalMode) return;
     clearTimeout(titleTimerRef.current);
     titleTimerRef.current = setTimeout(async () => {
-      if (sermon?.id) await supabase.from('sermons').update({ title: val }).eq('id', sermon.id);
+      if (sermon?.id) {
+        await supabase.from('sermons').update({ title: val }).eq('id', sermon.id);
+      }
     }, 800);
   }
 
-  // ── Push verse to Supabase ────────────────────────────────
+  // ── Push verse to live_sessions + sermon_verses ──────────
   const pushVerseToSupabase = useCallback(async (verse) => {
     if (!church || isLocalMode) return;
+    // live_sessions: upsert (the row is created once in SetupPage)
     await supabase.from('live_sessions').upsert({
-      church_id: church.id, verse_text: verse.text, verse_reference: verse.reference,
-      translation_name: verse.translationName, verses: verse.verses ?? [],
-      is_cleared: false, updated_at: new Date().toISOString(),
+      church_id:       church.id,
+      verse_text:      verse.text,
+      verse_reference: verse.reference,
+      translation_name: verse.translationName,
+      verses:          verse.verses ?? [],
+      is_cleared:      false,
+      updated_at:      new Date().toISOString(),
     }, { onConflict: 'church_id' });
+
+    // sermon_verses: append
     if (sermon?.id) {
       await supabase.from('sermon_verses').insert({
-        sermon_id: sermon.id, reference: verse.reference, book: verse.book,
-        chapter: verse.chapter, verse_start: verse.verseStart, verse_end: verse.verseEnd,
-        verse_text: verse.text, verses: verse.verses ?? [], translation_name: verse.translationName,
+        sermon_id:       sermon.id,
+        reference:       verse.reference,
+        book:            verse.book,
+        chapter:         verse.chapter,
+        verse_start:     verse.verseStart,
+        verse_end:       verse.verseEnd,
+        verse_text:      verse.text,
+        verses:          verse.verses ?? [],
+        translation_name: verse.translationName,
       });
     }
   }, [church, sermon]);
 
-  // ── Toast ─────────────────────────────────────────────────
+  // ── Toast notification ────────────────────────────────────
   function showToast(msg) {
     setToast(msg);
     clearTimeout(toastTimerRef.current);
@@ -175,16 +225,21 @@ export default function OperatorPage() {
   }
 
   // ── Translation voice command detection ───────────────────
+  // Matches "switch to KJV", "use King James", "change to World English", etc.
+  // No API call — pure pattern matching against the available translation list.
   const SWITCH_INTENT = /\b(switch|change|use|go\s+to|read\s+in|read\s+that\s+in|read\s+it\s+in|set|select|try)\b/i;
   const SKIP_WORDS    = new Set(['version', 'translation', 'bible', 'the', 'standard', 'international', 'literal', 'basic']);
 
   function detectTranslationCommand(text) {
     if (!SWITCH_INTENT.test(text)) return null;
     const lower = text.toLowerCase();
+
     for (const t of translations) {
+      // Abbreviation match — highest priority (e.g. "KJV", "WEB", "ASV")
       if (new RegExp(`\\b${t.abbreviation.toLowerCase()}\\b`).test(lower)) return t;
     }
     for (const t of translations) {
+      // Name-word match: require at least 1 significant word from the translation name
       const words = t.name.toLowerCase().split(/\s+/).filter(w => w.length > 3 && !SKIP_WORDS.has(w));
       if (words.length > 0 && words.some(w => lower.includes(w))) return t;
     }
@@ -192,10 +247,13 @@ export default function OperatorPage() {
   }
 
   // ── Load and display verse ────────────────────────────────
+  // translationOverride lets callers (e.g. voice translation switch) pass a
+  // translation directly without waiting for the selectedTranslation state to settle.
   const loadAndDisplayVerse = useCallback(async (ref, translationOverride) => {
     if (processingLockRef.current) return;
     processingLockRef.current = true;
-    setIsLoadingVerse(true); setError(null);
+    setIsLoadingVerse(true);
+    setError(null);
     const translation = translationOverride || selectedTranslation;
     try {
       const result    = await fetchVerseContent(church?.apibible_key, translation, ref.book, ref.chapter, ref.verseStart, ref.verseEnd);
@@ -204,16 +262,19 @@ export default function OperatorPage() {
         book: ref.book, chapter: ref.chapter,
         verseStart: ref.verseStart, verseEnd: ref.verseEnd ?? ref.verseStart,
         text: result.text, verses: result.verses,
-        reference, translationName: translation.name, timestamp: Date.now(),
+        reference, translationName: translation.name,
+        timestamp: Date.now(),
       };
       setCurrentVerse(verse);
       broadcastRef.current?.postMessage({ type: 'verse', verse });
       setSession(prev => [...prev, verse]);
       passageContextRef.current = [...passageContextRef.current, verse].slice(-MAX_CONTEXT_PASSAGES);
-      processingLockRef.current = false;
-      pushVerseToSupabase(verse);
+      processingLockRef.current = false; // release early — Supabase write doesn't need the lock
+      pushVerseToSupabase(verse);        // fire-and-forget
 
-      setIsLoadingXRefs(true); setCrossRefs([]);
+      // Cross-refs — async, non-blocking
+      setIsLoadingXRefs(true);
+      setCrossRefs([]);
       claudeGenerateCrossRefs(anthropicKey, reference, result.text)
         .then(async xrefData => {
           const enriched = await Promise.allSettled(
@@ -231,22 +292,28 @@ export default function OperatorPage() {
 
     } catch (err) {
       const notFound = /404|not found|no verse|failed to fetch|networkerror/i.test(err.message);
-      setError(notFound ? `${formatReference(ref)} is not available.` : `Could not load verse: ${err.message}`);
-    } finally { setIsLoadingVerse(false); processingLockRef.current = false; }
+      setError(notFound
+        ? `${formatReference(ref)} is not available.`
+        : `Could not load verse: ${err.message}`
+      );
+    } finally {
+      setIsLoadingVerse(false);
+      processingLockRef.current = false;
+    }
   }, [church, selectedTranslation, pushVerseToSupabase]);
 
   // ── Navigation commands ───────────────────────────────────
   const NAV_PATTERNS = [
-    { re: /\bnext\s+chapter\b/i,                              action: 'nextChapter'  },
-    { re: /\b(?:previous|prev|go\s+back\s+a?)\s+chapter\b/i, action: 'prevChapter'  },
-    { re: /\b(?:last|final)\s+chapter\b/i,                   action: 'lastChapter'  },
-    { re: /\bfirst\s+chapter\b/i,                            action: 'firstChapter' },
-    { re: /\bnext\s+verse\b/i,                               action: 'nextVerse'    },
-    { re: /\b(?:previous|prev)\s+verse\b/i,                  action: 'prevVerse'    },
-    { re: /\b(?:last|final)\s+verse\b/i,                     action: 'lastVerse'    },
-    { re: /\bfirst\s+verse\b/i,                              action: 'firstVerse'   },
-    { re: /^\s*next\s*$/i,                                   action: 'nextVerse'    },
-    { re: /^\s*(?:previous|prev|go\s+back)\s*$/i,            action: 'prevVerse'    },
+    { re: /\bnext\s+chapter\b/i,                            action: 'nextChapter'  },
+    { re: /\b(?:previous|prev|go\s+back\s+a?)\s+chapter\b/i, action: 'prevChapter' },
+    { re: /\b(?:last|final)\s+chapter\b/i,                  action: 'lastChapter'  },
+    { re: /\bfirst\s+chapter\b/i,                           action: 'firstChapter' },
+    { re: /\bnext\s+verse\b/i,                              action: 'nextVerse'    },
+    { re: /\b(?:previous|prev)\s+verse\b/i,                 action: 'prevVerse'    },
+    { re: /\b(?:last|final)\s+verse\b/i,                    action: 'lastVerse'    },
+    { re: /\bfirst\s+verse\b/i,                             action: 'firstVerse'   },
+    { re: /^\s*next\s*$/i,                                  action: 'nextVerse'    },
+    { re: /^\s*(?:previous|prev|go\s+back)\s*$/i,           action: 'prevVerse'    },
   ];
 
   function resolveNavRef(action, verse) {
@@ -259,6 +326,7 @@ export default function OperatorPage() {
     if (action === 'prevChapter')  return { book, chapter: Math.max(1, chapter - 1), verseStart: 1 };
     if (action === 'firstChapter') return { book, chapter: 1, verseStart: 1 };
     if (action === 'lastChapter')  return { book, chapter: CHAPTER_COUNTS[book] ?? chapter, verseStart: 1 };
+    // 'lastVerse' is handled asynchronously in the callers
     return null;
   }
 
@@ -271,13 +339,19 @@ export default function OperatorPage() {
   // ── NLP ───────────────────────────────────────────────────
   const processChunk = useCallback(async (chunk) => {
     if (!chunk.trim() || !anthropicKey) return;
+
+    // Check for translation switch commands — instant, no API call
     const translationMatch = detectTranslationCommand(chunk);
     if (translationMatch) {
       setSelectedTranslation(translationMatch);
       showToast(`Switched to ${translationMatch.name} (${translationMatch.abbreviation})`);
-      if (currentVerseRef.current) await loadAndDisplayVerse(currentVerseRef.current, translationMatch);
+      if (currentVerseRef.current) {
+        await loadAndDisplayVerse(currentVerseRef.current, translationMatch);
+      }
       return;
     }
+
+    // Check for navigation commands first — no (or one) API call needed
     for (const { re, action } of NAV_PATTERNS) {
       if (re.test(chunk)) {
         const nav = action === 'lastVerse'
@@ -287,6 +361,7 @@ export default function OperatorPage() {
         break;
       }
     }
+
     setIsProcessingNLP(true);
     try {
       const result = await claudeDetectReferences(
@@ -335,8 +410,11 @@ export default function OperatorPage() {
     rec.onerror = e => {
       if (e.error === 'no-speech' || e.error === 'aborted') return;
       if (e.error === 'network') {
-        rec.onend = null; recognitionRef.current = null; setIsListening(false);
-        setError('Speech recognition requires an internet connection. Use the manual input box instead.');
+        // Chrome's Web Speech API requires internet — stop gracefully
+        rec.onend = null;
+        recognitionRef.current = null;
+        setIsListening(false);
+        setError('Speech recognition requires an internet connection (Chrome sends audio to Google\'s servers). Use the manual input box instead.');
         return;
       }
       setError(`Mic: ${e.error}`);
@@ -369,7 +447,8 @@ export default function OperatorPage() {
     }
   }
 
-  // ── Direct reference parser ───────────────────────────────
+  // ── Direct reference parser — no API call ────────────────
+  // Handles "John 3:16", "1 Cor 13:4-7", "Ps 23:1", etc.
   function parseDirectRef(input) {
     const m = input.trim().match(
       /^((?:\d\s*)?[A-Za-z][A-Za-z\s]*?)\s+(\d+):(\d+)(?:\s*[-–—]\s*(\d+))?\s*$/
@@ -391,13 +470,17 @@ export default function OperatorPage() {
     const input = manualInput.trim();
     if (!input || isManualLoading) return;
 
+    // Translation switch — no Anthropic key needed
     const translationMatch = detectTranslationCommand(input);
     if (translationMatch) {
       setSelectedTranslation(translationMatch);
       showToast(`Switched to ${translationMatch.name} (${translationMatch.abbreviation})`);
       if (currentVerseRef.current) await loadAndDisplayVerse(currentVerseRef.current, translationMatch);
-      setManualInput(''); return;
+      setManualInput('');
+      return;
     }
+
+    // Navigation commands — no Anthropic key needed
     for (const { re, action } of NAV_PATTERNS) {
       if (re.test(input)) {
         const nav = action === 'lastVerse'
@@ -408,8 +491,14 @@ export default function OperatorPage() {
         return;
       }
     }
+
+    // Direct parse — skip Claude entirely for explicit references
     const direct = parseDirectRef(input);
-    if (direct) { await loadAndDisplayVerse(direct); setManualInput(''); return; }
+    if (direct) {
+      await loadAndDisplayVerse(direct);
+      setManualInput('');
+      return;
+    }
 
     setIsManualLoading(true); setError(null);
     try {
@@ -423,46 +512,66 @@ export default function OperatorPage() {
         setError('Anthropic API credits exhausted — please top up at console.anthropic.com.');
       else
         setError(`Lookup failed: ${msg}`);
-    } finally { setIsManualLoading(false); }
+    }
+    finally { setIsManualLoading(false); }
   }
 
   // ── Cross-ref click-through ───────────────────────────────
   function handleSelectCrossRef(ref) {
     if (ref.text) {
       const verse = { ...ref, text: ref.text, verses: [], translationName: selectedTranslation.name, timestamp: Date.now() };
-      setCurrentVerse(verse);
+      setCurrentVerse(verse); setActiveTab('display');
       pushVerseToSupabase(verse);
     } else {
       loadAndDisplayVerse({ book: ref.book, chapter: ref.chapter, verseStart: ref.verseStart, verseEnd: ref.verseEnd });
     }
-    setSidebarTab('queue');
   }
 
   // ── Text-selection → verse preview ───────────────────────
   async function handleMouseUp(e) {
+    // Ignore clicks inside inputs/buttons/the popup itself
     const tag = e.target?.tagName;
     if (['INPUT','TEXTAREA','SELECT','BUTTON','A'].includes(tag)) return;
     if (e.target?.closest?.('[data-selection-popup]')) return;
+
     const selection = window.getSelection();
     const text = selection?.toString().trim();
     if (!text || text.length < 4) { setSelectionPopup(null); return; }
     if (!anthropicKey) return;
+
     const range = selection.rangeCount ? selection.getRangeAt(0) : null;
     if (!range) return;
     const rect = range.getBoundingClientRect();
     if (!rect.width && !rect.height) return;
-    setSelectionPopup({ x: rect.left + rect.width / 2, y: rect.top, text, loading: true, verse: null });
+
+    const x = rect.left + rect.width / 2;
+    const y = rect.top;                   // fixed-position: viewport coords
+
+    setSelectionPopup({ x, y, text, loading: true, verse: null });
+
     try {
       const result = await claudeDetectReferences(anthropicKey, '', buildPassageContext(passageContextRef.current, MAX_CONTEXT_PASSAGES), text);
       const ref = result.references?.[0];
       if (ref && ref.confidence >= 0.5) {
         const apiBibleKey = church?.apibible_key || localStorage.getItem('bible_app_apibible_key') || '';
         const content = await fetchVerseContent(apiBibleKey, selectedTranslation, ref.book, ref.chapter, ref.verseStart, ref.verseEnd);
-        setSelectionPopup(prev => prev ? { ...prev, loading: false, verse: { ...ref, text: content.text, verses: content.verses ?? [], reference: formatReference(ref), translationName: selectedTranslation.name, timestamp: Date.now() } } : null);
+        setSelectionPopup(prev => prev ? {
+          ...prev, loading: false,
+          verse: {
+            ...ref,
+            text: content.text,
+            verses: content.verses ?? [],
+            reference: formatReference(ref),
+            translationName: selectedTranslation.name,
+            timestamp: Date.now(),
+          },
+        } : null);
       } else {
         setSelectionPopup(prev => prev ? { ...prev, loading: false, verse: null } : null);
       }
-    } catch { setSelectionPopup(null); }
+    } catch {
+      setSelectionPopup(null);
+    }
   }
 
   function confirmSelectionVerse(verse) {
@@ -470,9 +579,13 @@ export default function OperatorPage() {
     setSession(prev => [...prev, verse]);
     passageContextRef.current = [...passageContextRef.current, verse].slice(-MAX_CONTEXT_PASSAGES);
     pushVerseToSupabase(verse);
+    setActiveTab('display');
     setSelectionPopup(null);
     window.getSelection()?.removeAllRanges();
-    setIsLoadingXRefs(true); setCrossRefs([]);
+
+    // Generate cross-refs non-blocking
+    setIsLoadingXRefs(true);
+    setCrossRefs([]);
     const apiBibleKey = church?.apibible_key || localStorage.getItem('bible_app_apibible_key') || '';
     claudeGenerateCrossRefs(anthropicKey, verse.reference, verse.text)
       .then(async xrefData => {
@@ -490,14 +603,16 @@ export default function OperatorPage() {
       .finally(() => setIsLoadingXRefs(false));
   }
 
-  // ── Save API keys ─────────────────────────────────────────
+  // ── Save API keys (localStorage always; Supabase when available) ──
   async function handleSaveApiKeys(e) {
     e.preventDefault();
     setSettingsSaving(true);
-    const anthKey  = settingsAnthKey.trim();
-    const bibleKey = settingsBibleKey.trim();
+    const anthKey   = settingsAnthKey.trim();
+    const bibleKey  = settingsBibleKey.trim();
+    // Always persist to localStorage so app works without Supabase schema
     if (anthKey)  localStorage.setItem('bible_app_anthropic_key', anthKey);
     if (bibleKey) localStorage.setItem('bible_app_apibible_key',  bibleKey);
+    // Also try to save to Supabase (silently ignore if tables don't exist yet)
     if (church?.id && !isLocalMode) {
       const updates = {};
       if (anthKey)  updates.anthropic_key = anthKey;
@@ -506,681 +621,345 @@ export default function OperatorPage() {
         await supabase.from('churches').update(updates).eq('id', church.id).then(() => {});
       }
     }
-    setSettingsSaving(false); setSettingsSaved(true);
+    setSettingsSaving(false);
+    setSettingsSaved(true);
     setTimeout(() => window.location.reload(), 800);
   }
 
-  const broadcast = useCallback((msg) => { broadcastRef.current?.postMessage(msg); }, []);
+  const broadcast = useCallback((msg) => {
+    broadcastRef.current?.postMessage(msg);
+  }, []);
 
-  // ── Dashboard helpers ─────────────────────────────────────
-  function handleLiveToggle() {
-    if (isProjecting) {
-      projWindowRef.current?.close();
-      projWindowRef.current = null;
-      setIsProjecting(false);
-      clearInterval(projCheckRef.current);
-    } else {
-      openProjectionWindow();
-    }
+  function scheduleLoadVerse(ref) {
+    setActiveTab('display');
+    loadAndDisplayVerse(ref);
   }
 
-  function handleNextVerse() {
-    if (!currentVerse) return;
-    const nav = resolveNavRef('nextVerse', currentVerse);
-    if (nav) loadAndDisplayVerse(nav);
-  }
+  const TAB_LABELS = { schedule: 'Schedule', display: 'Verse', crossrefs: 'Cross-Refs', history: 'History', transcript: 'Transcript' };
+  const DISPLAY_MODES = { projection: 'Projection', sidepanel: 'Side Panel', mobile: 'Mobile' };
 
-  function handlePrevVerse() {
-    if (!currentVerse) return;
-    const nav = resolveNavRef('prevVerse', currentVerse);
-    if (nav) loadAndDisplayVerse(nav);
-  }
-
-  // ── Sidebar tab definitions ───────────────────────────────
-  const SIDEBAR_TABS = [
-    { key: 'queue',      label: 'Queue'      },
-    { key: 'schedule',   label: 'Schedule'   },
-    { key: 'crossrefs',  label: 'Refs'       },
-    { key: 'transcript', label: 'Transcript' },
-  ];
-
-  // ─────────────────────────────────────────────────────────
   return (
-    <div
-      className="h-screen flex overflow-hidden bg-[#101415] text-[#e0e3e5] font-inter select-none"
-      onMouseUp={handleMouseUp}
-    >
-      {/* ── Overlays ───────────────────────────────────────── */}
+    <div className="min-h-screen flex flex-col overflow-hidden" style={{ background: church?.bg_color || '#0a1520', color: church?.text_color || '#f5ead6' }}
+      onMouseUp={handleMouseUp}>
+
       <SelectionPopup
         popup={selectionPopup}
         onDisplay={confirmSelectionVerse}
         onDismiss={() => { setSelectionPopup(null); window.getSelection()?.removeAllRanges(); }}
         colors={colors}
       />
+
       <DisambiguationModal
         item={disambigQueue[0] ?? null}
         onAccept={item => { setDisambigQueue(prev => prev.filter(i => i !== item)); loadAndDisplayVerse(item); }}
         onDismiss={() => setDisambigQueue(prev => prev.slice(1))}
       />
 
-      {/* ── Side Navigation ────────────────────────────────── */}
-      <aside className="hidden md:flex flex-col w-20 lg:w-64 bg-[#191c1e] border-r border-[#4e4639]/10 h-full shrink-0">
-        <div className="h-16 flex items-center px-5 lg:px-6 border-b border-[#4e4639]/10">
-          {church?.logo_url
-            ? <img src={church.logo_url} alt={church.name} className="h-8 w-auto shrink-0" />
-            : <span className="material-symbols-outlined text-[#e9c176] text-3xl shrink-0">menu_book</span>
-          }
-          <span className="font-playfair text-xl font-semibold text-[#e9c176] hidden lg:block ml-3 tracking-tight truncate">
-            {church?.name || 'Reverent'}
+      {/* ── Header ─────────────────────────────────────────── */}
+      <header className="border-b border-[#1e3050] px-4 py-2 flex items-center gap-3 shrink-0" style={{ background: church?.bg_color ? church.bg_color + 'ee' : '#0d1b2a' }}>
+        {church?.logo_url
+          ? <img src={church.logo_url} alt={church.name} className="h-7 w-auto" />
+          : <span className="text-xl select-none" style={{ color: church?.primary_color || '#d4af37' }}>✝</span>
+        }
+        <input
+          value={sermonTitle}
+          onChange={e => handleTitleChange(e.target.value)}
+          className="font-serif text-sm bg-transparent border-b border-transparent hover:border-[#2a3a4a] focus:border-[#d4af37] focus:outline-none text-[#c8b89a] w-48 truncate"
+          title="Click to rename this sermon"
+        />
+
+        <div className="flex items-center gap-2 text-xs font-sans ml-auto">
+          {isProcessingNLP && <span className="bg-blue-900/50 text-blue-300 border border-blue-800 px-2 py-0.5 rounded-full animate-pulse">Detecting…</span>}
+          {isLoadingVerse  && <span className="bg-amber-900/50 text-amber-300 border border-amber-800 px-2 py-0.5 rounded-full animate-pulse">Loading…</span>}
+          <span className={`flex items-center gap-1.5 ${isListening ? 'text-green-400' : 'text-[#4a5a6a]'}`}>
+            <span className={`w-2 h-2 rounded-full ${isListening ? 'bg-green-400 animate-pulse' : 'bg-[#3a4a5a]'}`} />
+            {isListening ? 'Live' : 'Paused'}
           </span>
         </div>
 
-        <nav className="flex-1 px-3 lg:px-4 mt-6 space-y-1">
-          <div className="flex items-center px-4 py-3 bg-[#c5a059] text-[#4e3700] rounded-xl cursor-default">
-            <span className="material-symbols-outlined text-xl">dashboard</span>
-            <span className="ml-4 text-xs font-bold uppercase tracking-widest hidden lg:block">Dashboard</span>
+        <div className="flex items-center gap-2 shrink-0">
+          {/* Translation */}
+          <select value={selectedTranslation.id} onChange={e => { const t = translations.find(t => t.id === e.target.value); if (t) setSelectedTranslation(t); }}
+            className="bg-[#1a2a3a] border border-[#243444] text-[#c8b89a] font-sans text-xs rounded-lg px-2 py-1.5 focus:outline-none hidden sm:block max-w-[110px]">
+            {translations.length > FREE_TRANSLATIONS.length ? (
+              <>
+                <optgroup label="Free">
+                  {FREE_TRANSLATIONS.map(t => <option key={t.id} value={t.id}>{t.abbreviation}</option>)}
+                </optgroup>
+                <optgroup label="API.Bible">
+                  {translations.filter(t => t.source === 'apibible').map(t => <option key={t.id} value={t.id}>{t.abbreviation}</option>)}
+                </optgroup>
+              </>
+            ) : FREE_TRANSLATIONS.map(t => <option key={t.id} value={t.id}>{t.abbreviation}</option>)}
+          </select>
+
+          {/* Display mode */}
+          <div className="bg-[#1a2a3a] rounded-lg p-0.5 border border-[#243444] hidden md:flex">
+            {Object.entries(DISPLAY_MODES).map(([mode, label]) => (
+              <button key={mode} onClick={() => setDisplayMode(mode)}
+                className={`px-2.5 py-1 rounded-md font-sans text-xs transition-colors ${displayMode === mode ? 'text-[#0d1b2a] font-semibold' : 'text-[#6a7a8a] hover:text-[#c8b89a]'}`}
+                style={displayMode === mode ? { background: church?.primary_color || '#d4af37' } : {}}>
+                {label}
+              </button>
+            ))}
           </div>
-          <Link to="/archive" className="flex items-center px-4 py-3 text-[#d1c5b4] hover:text-[#e9c176] rounded-xl transition-colors">
-            <span className="material-symbols-outlined text-xl">search</span>
-            <span className="ml-4 text-xs font-bold uppercase tracking-widest hidden lg:block">Archive</span>
-          </Link>
-          <Link to="/songs" className="flex items-center px-4 py-3 text-[#d1c5b4] hover:text-[#e9c176] rounded-xl transition-colors">
-            <span className="material-symbols-outlined text-xl">queue_music</span>
-            <span className="ml-4 text-xs font-bold uppercase tracking-widest hidden lg:block">Songs</span>
-          </Link>
-          <Link to="/admin" className="flex items-center px-4 py-3 text-[#d1c5b4] hover:text-[#e9c176] rounded-xl transition-colors">
-            <span className="material-symbols-outlined text-xl">admin_panel_settings</span>
-            <span className="ml-4 text-xs font-bold uppercase tracking-widest hidden lg:block">Admin</span>
-          </Link>
+
+          {/* Congregation link */}
+          <button onClick={() => setShowCongLink(p => !p)}
+            className={`px-2.5 py-1.5 rounded-lg font-sans text-xs font-medium border transition-colors ${showCongLink ? 'border-[#d4af37]/40 text-[#d4af37] bg-[#d4af37]/10' : 'border-[#243444] text-[#6a7a8a] bg-[#1a2a3a] hover:text-[#c8b89a]'}`}
+            title="Congregation & projection links">
+            🔗 Share
+          </button>
+
+          {/* Listen */}
+          <button onClick={isListening ? stopListening : startListening}
+            className={`px-3 py-1.5 rounded-lg font-sans text-xs font-semibold border transition-colors ${isListening ? 'bg-red-950 hover:bg-red-900 text-red-300 border-red-800' : 'bg-green-950 hover:bg-green-900 text-green-300 border-green-800'}`}>
+            {isListening ? 'Stop' : 'Listen'}
+          </button>
+
+          {/* Nav */}
+          <Link to="/admin"   className="text-[#3a4a5a] hover:text-[#8a8a8a] font-sans text-xs px-1 transition-colors hidden sm:inline">Admin</Link>
+          <Link to="/archive" className="text-[#3a4a5a] hover:text-[#8a8a8a] font-sans text-xs px-1 transition-colors hidden sm:inline">Archive</Link>
           <button
             onClick={() => { setShowSettings(p => !p); setSettingsSaved(false); setSettingsAnthKey(''); setSettingsBibleKey(''); }}
-            className="w-full flex items-center px-4 py-3 text-[#d1c5b4] hover:text-[#e9c176] rounded-xl transition-colors"
-          >
-            <span className="material-symbols-outlined text-xl">settings</span>
-            <span className="ml-4 text-xs font-bold uppercase tracking-widest hidden lg:block">Settings</span>
+            title="API key settings"
+            className={`font-sans text-sm px-1 transition-colors ${showSettings ? 'text-[#d4af37]' : 'text-[#3a4a5a] hover:text-[#8a8a8a]'}`}>
+            ⚙
           </button>
-        </nav>
+          <button onClick={signOut} className="text-[#3a4a5a] hover:text-red-400 font-sans text-xs px-1 transition-colors">Sign out</button>
+        </div>
+      </header>
 
-        <div className="p-4 lg:p-6 border-t border-[#4e4639]/10">
-          <div className="flex items-center space-x-3">
-            <div className="w-10 h-10 rounded-full bg-[#3a4a5f] flex items-center justify-center text-[#a9bad3] font-bold text-sm shrink-0">
-              {profile?.full_name?.slice(0, 2).toUpperCase() || 'U'}
+      {/* ── Congregation / projection link panel ─────────────── */}
+      {showCongLink && (
+        <div className="bg-[#0d1b2a] border-b border-[#1e3050] px-4 py-3 shrink-0 space-y-2">
+          <div className="flex flex-wrap gap-4 text-sm font-sans">
+            <div>
+              <p className="text-[#5a6a7a] text-xs uppercase tracking-wider mb-1">Congregation view</p>
+              <div className="flex items-center gap-2">
+                <span className="text-[#c8b89a] bg-[#1a2a3a] border border-[#243444] px-3 py-1 rounded-lg text-xs">{congUrl}</span>
+                <button onClick={() => { navigator.clipboard.writeText(congUrl); setCopied(true); setTimeout(() => setCopied(false), 1500); }}
+                  className="text-xs text-[#d4af37] hover:underline">{copied ? 'Copied!' : 'Copy'}</button>
+              </div>
             </div>
-            <div className="hidden lg:block min-w-0">
-              <p className="text-sm font-bold truncate">{profile?.full_name || 'User'}</p>
-              <button onClick={signOut} className="text-xs text-[#d1c5b4] hover:text-[#ffb4ab] transition-colors">
-                Sign out
+            <div>
+              <p className="text-[#5a6a7a] text-xs uppercase tracking-wider mb-1">Projection screen</p>
+              <button onClick={openProjectionWindow}
+                className="text-xs text-[#d4af37] hover:underline bg-[#1a2a3a] border border-[#243444] px-3 py-1 rounded-lg">
+                Open projection window ↗
               </button>
             </div>
           </div>
         </div>
-      </aside>
+      )}
 
-      {/* ── Main Workspace ──────────────────────────────────── */}
-      <main className="flex-1 flex flex-col min-w-0">
-
-        {/* ── Top Bar ──────────────────────────────────────── */}
-        <header className="h-16 flex items-center justify-between px-4 lg:px-8 bg-[#101415] border-b border-[#4e4639]/10 z-10 shrink-0">
-          <div className="flex items-center space-x-4 min-w-0">
-            {/* Live indicator */}
-            <div className={`flex items-center px-3 py-1 rounded-full border shrink-0 transition-colors ${isListening ? 'bg-[#93000a]/30 border-[#ffb4ab]/20' : 'bg-[#272a2c] border-[#4e4639]/20'}`}>
-              <span className={`w-2 h-2 rounded-full mr-2 transition-colors ${isListening ? 'bg-[#ffb4ab] animate-pulse' : 'bg-[#9a8f80]'}`} />
-              <span className={`text-[10px] font-bold tracking-widest transition-colors ${isListening ? 'text-[#ffb4ab]' : 'text-[#d1c5b4] opacity-50'}`}>
-                {isListening ? 'CURRENTLY LIVE' : 'STANDBY'}
-              </span>
+      {/* ── API key settings panel ───────────────────────────── */}
+      {showSettings && (
+        <div className="bg-[#0d1b2a] border-b border-[#1e3050] px-4 py-3 shrink-0">
+          <form onSubmit={handleSaveApiKeys} className="max-w-xl space-y-3">
+            <p className="text-[#c8b89a] font-sans text-xs font-semibold uppercase tracking-wider">Update API Keys</p>
+            {!anthropicKey && (
+              <p className="text-amber-400 font-sans text-xs bg-amber-950/40 border border-amber-900/50 rounded-lg px-3 py-2">
+                No Anthropic key found — enter your key below to enable verse detection and cross-references.
+              </p>
+            )}
+            <div className="flex gap-3">
+              <div className="flex-1">
+                <label className="block text-[#5a6a7a] font-sans text-xs mb-1">
+                  Anthropic key {anthropicKey && <span className="text-green-500">✓ saved</span>}
+                </label>
+                <input
+                  type="password" value={settingsAnthKey} onChange={e => setSettingsAnthKey(e.target.value)}
+                  placeholder={anthropicKey ? 'sk-ant-… (leave blank to keep current)' : 'sk-ant-api03-…  (required)'}
+                  autoComplete="off"
+                  className="w-full bg-[#1a2a3a] border border-[#243444] rounded-lg px-3 py-2 font-sans text-sm text-[#f5ead6] placeholder-[#3a4a5a] focus:outline-none focus:border-[#d4af37]"
+                />
+              </div>
+              <div className="flex-1">
+                <label className="block text-[#5a6a7a] font-sans text-xs mb-1">API.Bible key</label>
+                <input
+                  type="password" value={settingsBibleKey} onChange={e => setSettingsBibleKey(e.target.value)}
+                  placeholder="optional"
+                  autoComplete="off"
+                  className="w-full bg-[#1a2a3a] border border-[#243444] rounded-lg px-3 py-2 font-sans text-sm text-[#f5ead6] placeholder-[#3a4a5a] focus:outline-none focus:border-[#d4af37]"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={settingsSaving || (!settingsAnthKey.trim() && !settingsBibleKey.trim())}
+                className="self-end bg-[#d4af37] hover:bg-[#c4a030] disabled:opacity-40 disabled:cursor-not-allowed text-[#0d1b2a] font-sans font-semibold px-4 py-2 rounded-lg text-sm transition-colors shrink-0"
+              >
+                {settingsSaving ? 'Saving…' : settingsSaved ? '✓ Saved' : 'Save'}
+              </button>
             </div>
-            {/* Sermon title */}
-            <input
-              value={sermonTitle}
-              onChange={e => handleTitleChange(e.target.value)}
-              className="text-sm text-[#d1c5b4] opacity-60 bg-transparent border-b border-transparent hover:border-[#4e4639] focus:border-[#e9c176] focus:outline-none focus:opacity-100 truncate min-w-0 max-w-[180px] lg:max-w-xs transition-colors"
-              title="Click to rename sermon"
-            />
+            <p className="text-[#3a4a5a] font-sans text-xs">Saving reloads the page to apply the new key.</p>
+          </form>
+        </div>
+      )}
+
+      {/* ── Toast ─────────────────────────────────────────────── */}
+      {toast && (
+        <div className="bg-emerald-950 border-b border-emerald-900 px-4 py-2 shrink-0">
+          <p className="text-emerald-300 font-sans text-sm">{toast}</p>
+        </div>
+      )}
+
+      {/* ── Error banner ──────────────────────────────────────── */}
+      {error && (
+        <div className="bg-red-950 border-b border-red-900 px-4 py-2 flex items-center justify-between gap-4 shrink-0">
+          <p className="text-red-300 font-sans text-sm">{error}</p>
+          <button onClick={() => setError(null)} className="text-red-600 hover:text-red-400 text-lg">×</button>
+        </div>
+      )}
+
+      {/* ── Body ─────────────────────────────────────────────── */}
+      <div className="flex flex-1 overflow-hidden">
+        <main className={`flex flex-col overflow-hidden ${displayMode === 'projection' ? 'w-[480px] xl:w-[540px] shrink-0 border-r border-[#1e3050]' : displayMode === 'sidepanel' ? 'max-w-2xl flex-1 border-r border-[#1e3050]' : 'flex-1'}`}>
+
+          {/* Tab bar */}
+          <div className="flex border-b border-[#1e3050] bg-[#0d1b2a] shrink-0">
+            {Object.entries(TAB_LABELS).map(([tab, label]) => (
+              <button key={tab} onClick={() => setActiveTab(tab)}
+                className={`px-4 py-2.5 font-sans text-xs font-medium transition-colors border-b-2 flex items-center gap-1.5 ${activeTab === tab ? 'border-[#d4af37] text-[#d4af37]' : 'border-transparent text-[#4a5a6a] hover:text-[#8a8a8a]'}`}
+                style={activeTab === tab ? { borderColor: church?.primary_color || '#d4af37', color: church?.primary_color || '#d4af37' } : {}}>
+                {label}
+                {tab === 'crossrefs' && crossRefs.length > 0 && <span className="bg-[#d4af37]/20 text-[#d4af37] text-xs rounded-full px-1.5 py-px">{crossRefs.length}</span>}
+                {tab === 'history'   && session.length > 0     && <span className="bg-[#1e3050] text-[#6a7a8a] text-xs rounded-full px-1.5 py-px">{session.length}</span>}
+              </button>
+            ))}
           </div>
 
-          <div className="flex items-center space-x-3 lg:space-x-5 shrink-0">
-            {/* NLP indicator */}
-            {isProcessingNLP && (
-              <span className="hidden sm:flex items-center gap-1.5 bg-blue-950/40 text-blue-300 border border-blue-800/30 px-2 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider animate-pulse">
-                <span className="w-1.5 h-1.5 rounded-full bg-blue-400" />Detecting…
-              </span>
+          <div className="flex-1 overflow-y-auto p-4 flex flex-col">
+
+            {/* Schedule tab */}
+            {activeTab === 'schedule' && (
+              <SchedulePanel
+                onLoadVerse={scheduleLoadVerse}
+                onBroadcast={broadcast}
+                colors={colors}
+              />
             )}
 
-            {/* Voice button */}
-            <div className="relative group">
-              <button
-                onClick={isListening ? stopListening : startListening}
-                className={`flex items-center justify-center w-11 h-9 rounded-full border border-[#e9c176]/20 overflow-hidden transition-all ${isListening ? 'bg-[#e9c176]' : 'bg-[#272a2c] hover:bg-[#323537]'}`}
-                title={isListening ? 'Stop listening' : 'Start listening'}
-              >
-                <div
-                  className={`waveform-container ${isListening ? 'active' : ''}`}
-                  style={{ display: isListening ? 'flex' : 'none' }}
-                >
-                  {[40, 60, 80, 60, 40].map((h, i) => (
-                    <div key={i} className="voice-bar voice-bar-dark" style={{ height: h + '%' }} />
-                  ))}
-                </div>
-                {!isListening && (
-                  <span className="material-symbols-outlined text-[#e9c176] text-sm">mic</span>
-                )}
-              </button>
-              <div className={`absolute top-11 left-1/2 -translate-x-1/2 bg-[#c5a059] text-[#4e3700] px-3 py-1 rounded text-[9px] font-bold whitespace-nowrap pointer-events-none border border-[#e9c176]/20 transition-opacity z-50 ${isListening ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}>
-                {isListening ? 'ACTIVE — CLICK TO STOP' : 'CLICK TO LISTEN'}
-              </div>
-            </div>
-
-            {/* GO LIVE toggle */}
-            <div className="flex items-center space-x-2">
-              <span className="text-[10px] font-bold tracking-widest text-[#d1c5b4] opacity-70 hidden sm:block">GO LIVE</span>
-              <button
-                onClick={handleLiveToggle}
-                className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${isProjecting ? 'bg-[#c5a059]' : 'bg-[#323537]'}`}
-                title={isProjecting ? 'Close projection window' : 'Open projection window'}
-              >
-                <span className={`inline-block h-4 w-4 transform rounded-full bg-[#e0e3e5] transition duration-200 ${isProjecting ? 'translate-x-6' : 'translate-x-1'}`} />
-              </button>
-            </div>
-
-            <div className="h-7 w-px bg-[#4e4639]/20 hidden sm:block" />
-
-            {/* Translation selector */}
-            <select
-              value={selectedTranslation.id}
-              onChange={e => { const t = translations.find(t => t.id === e.target.value); if (t) setSelectedTranslation(t); }}
-              className="bg-[#1d2022] border border-[#4e4639]/30 text-[#d1c5b4] text-xs rounded-lg px-2 py-1 focus:outline-none focus:border-[#e9c176]/50 hidden lg:block"
-            >
-              {translations.map(t => <option key={t.id} value={t.id}>{t.abbreviation}</option>)}
-            </select>
-
-            {/* Share link */}
-            <button
-              onClick={() => setShowCongLink(p => !p)}
-              className={`transition-colors ${showCongLink ? 'text-[#e9c176]' : 'text-[#d1c5b4] hover:text-[#e9c176]'}`}
-              title="Congregation & projection links"
-            >
-              <span className="material-symbols-outlined text-sm">link</span>
-            </button>
-          </div>
-        </header>
-
-        {/* ── Collapsible panels ────────────────────────────── */}
-        {showCongLink && (
-          <div className="bg-[#191c1e] border-b border-[#4e4639]/10 px-6 py-3 shrink-0">
-            <div className="flex flex-wrap gap-6 text-sm">
-              <div>
-                <p className="text-[10px] font-bold text-[#9a8f80] uppercase tracking-widest mb-1">Congregation View</p>
-                <div className="flex items-center gap-2">
-                  <span className="text-[#d1c5b4] bg-[#272a2c] border border-[#4e4639]/20 px-3 py-1 rounded-lg text-xs font-mono">
-                    {congUrl || 'No church configured'}
-                  </span>
-                  {congUrl && (
-                    <button
-                      onClick={() => { navigator.clipboard.writeText(congUrl); setCopied(true); setTimeout(() => setCopied(false), 1500); }}
-                      className="text-xs text-[#e9c176] hover:underline font-bold"
-                    >
-                      {copied ? 'Copied!' : 'Copy'}
+            {/* Verse tab */}
+            {activeTab === 'display' && (
+              <>
+                <VerseDisplay verse={currentVerse} mode={displayMode} colors={colors} />
+                <div className="pt-4 border-t border-[#1e3050] mt-auto space-y-2">
+                  <form onSubmit={handleManualSubmit} className="flex gap-2">
+                    <input type="text" value={manualInput} onChange={e => setManualInput(e.target.value)}
+                      placeholder="Type a reference — e.g. John 3:16-18 or Romans 8"
+                      className="flex-1 bg-[#1a2a3a] border border-[#243444] rounded-lg px-3 py-2 font-sans text-sm text-[#f5ead6] placeholder-[#3a4a5a] focus:outline-none focus:border-[#d4af37]" />
+                    <button type="submit" disabled={isManualLoading || !manualInput.trim()}
+                      className="font-sans font-semibold px-4 py-2 rounded-lg text-sm transition-colors text-[#0d1b2a] disabled:opacity-40 disabled:cursor-not-allowed"
+                      style={{ background: church?.primary_color || '#d4af37' }}>
+                      {isManualLoading ? '…' : 'Go'}
                     </button>
-                  )}
-                </div>
-              </div>
-              <div>
-                <p className="text-[10px] font-bold text-[#9a8f80] uppercase tracking-widest mb-1">Projection Screen</p>
-                <button
-                  onClick={openProjectionWindow}
-                  className="text-xs text-[#e9c176] hover:underline bg-[#272a2c] border border-[#4e4639]/20 px-3 py-1 rounded-lg font-bold"
-                >
-                  Open Projection Window ↗
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {showSettings && (
-          <div className="bg-[#191c1e] border-b border-[#4e4639]/10 px-6 py-4 shrink-0">
-            <form onSubmit={handleSaveApiKeys} className="max-w-2xl space-y-3">
-              <p className="text-[10px] font-bold text-[#d1c5b4] uppercase tracking-widest">Update API Keys</p>
-              {!anthropicKey && (
-                <p className="text-amber-400 text-xs bg-amber-950/40 border border-amber-900/50 rounded-lg px-3 py-2">
-                  No Anthropic key found — enter your key to enable verse detection.
-                </p>
-              )}
-              <div className="flex gap-3 flex-wrap">
-                <div className="flex-1 min-w-[200px]">
-                  <label className="block text-[#9a8f80] text-xs mb-1">
-                    Anthropic key {anthropicKey && <span className="text-green-500">✓ saved</span>}
-                  </label>
-                  <input
-                    type="password" value={settingsAnthKey} onChange={e => setSettingsAnthKey(e.target.value)}
-                    placeholder={anthropicKey ? 'sk-ant-… (leave blank to keep)' : 'sk-ant-api03-…'}
-                    autoComplete="off"
-                    className="w-full bg-[#272a2c] border border-[#4e4639]/30 rounded-lg px-3 py-2 text-sm text-[#e0e3e5] placeholder-[#9a8f80]/50 focus:outline-none focus:border-[#e9c176]/50"
-                  />
-                </div>
-                <div className="flex-1 min-w-[200px]">
-                  <label className="block text-[#9a8f80] text-xs mb-1">API.Bible key</label>
-                  <input
-                    type="password" value={settingsBibleKey} onChange={e => setSettingsBibleKey(e.target.value)}
-                    placeholder="optional"
-                    autoComplete="off"
-                    className="w-full bg-[#272a2c] border border-[#4e4639]/30 rounded-lg px-3 py-2 text-sm text-[#e0e3e5] placeholder-[#9a8f80]/50 focus:outline-none focus:border-[#e9c176]/50"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={settingsSaving || (!settingsAnthKey.trim() && !settingsBibleKey.trim())}
-                  className="self-end bg-[#e9c176] hover:bg-[#d4af37] disabled:opacity-40 text-[#412d00] font-bold px-4 py-2 rounded-lg text-sm transition-colors shrink-0"
-                >
-                  {settingsSaving ? 'Saving…' : settingsSaved ? '✓ Saved' : 'Save'}
-                </button>
-              </div>
-              <p className="text-[#9a8f80]/60 text-xs">Saving reloads the page to apply the new key.</p>
-            </form>
-          </div>
-        )}
-
-        {toast && (
-          <div className="bg-emerald-950 border-b border-emerald-900 px-6 py-2 shrink-0">
-            <p className="text-emerald-300 text-sm">{toast}</p>
-          </div>
-        )}
-        {error && (
-          <div className="bg-red-950 border-b border-red-900 px-6 py-2 flex items-center justify-between gap-4 shrink-0">
-            <p className="text-red-300 text-sm">{error}</p>
-            <button onClick={() => setError(null)} className="text-red-600 hover:text-red-400 text-xl leading-none">×</button>
-          </div>
-        )}
-
-        {/* ── Multi-pane Content ──────────────────────────── */}
-        <div className="flex-1 flex overflow-hidden p-4 lg:p-6 gap-4 lg:gap-6">
-
-          {/* ── Left Column ──────────────────────────────── */}
-          <div className="flex-1 flex flex-col gap-4 lg:gap-6 min-w-0">
-
-            {/* ── Live Preview Pane ──────────────────────── */}
-            <section
-              className="flex-1 relative rounded-xl overflow-hidden group sacred-glow"
-              style={{ background: 'radial-gradient(ellipse at 50% 30%, #1c2025 0%, #0b0f10 100%)' }}
-            >
-              {/* Gradient overlay */}
-              <div className="absolute inset-0 bg-gradient-to-t from-[#101415] via-transparent to-transparent opacity-60 pointer-events-none" />
-
-              {/* Verse content */}
-              <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-8 lg:px-16">
-                {isLoadingVerse ? (
-                  <p className="text-[#e9c176] text-sm animate-pulse uppercase tracking-widest">Loading verse…</p>
-                ) : currentVerse ? (
-                  <div className="animate-fade-in max-w-2xl w-full">
-                    <p className="font-inter text-[11px] font-bold text-[#e9c176] tracking-[0.2em] mb-3 uppercase opacity-80">
-                      {currentVerse.reference}
-                    </p>
-                    {currentVerse.verses && currentVerse.verses.length > 1 ? (
-                      <div className="font-playfair text-2xl lg:text-3xl text-[#e9c176] leading-snug space-y-2">
-                        {currentVerse.verses.map(v => (
-                          <p key={v.verseNumber}>
-                            <sup className="font-inter opacity-50 mr-1" style={{ fontSize: '0.5em' }}>{v.verseNumber}</sup>
-                            {v.text}
-                          </p>
-                        ))}
-                      </div>
-                    ) : (
-                      <h2 className="font-playfair text-3xl lg:text-5xl text-[#e9c176] leading-tight">
-                        "{currentVerse.text}"
-                      </h2>
-                    )}
-                    <p className="font-inter text-[10px] text-[#d1c5b4]/40 mt-4 uppercase tracking-widest">
-                      {currentVerse.translationName}
-                    </p>
-                  </div>
-                ) : (
-                  <div className="text-center pointer-events-none">
-                    <h2 className="font-playfair text-3xl lg:text-4xl text-[#e9c176] opacity-10">
-                      {isListening ? 'Listening for scripture…' : 'Awaiting verse'}
-                    </h2>
-                  </div>
-                )}
-              </div>
-
-              {/* Voice Engine Active indicator */}
-              <div className={`absolute bottom-6 left-1/2 -translate-x-1/2 flex items-center space-x-3 bg-[#0b0f10]/80 backdrop-blur-md px-4 py-2 rounded-full border border-[#e9c176]/20 transition-opacity pointer-events-none ${isListening ? 'opacity-100' : 'opacity-0'}`}>
-                <div className={`waveform-container ${isListening ? 'active' : ''}`} style={{ display: 'flex' }}>
-                  <div className="voice-bar" style={{ height: 10 }} />
-                  <div className="voice-bar" style={{ height: 14 }} />
-                  <div className="voice-bar" style={{ height:  8 }} />
-                  <div className="voice-bar" style={{ height: 12 }} />
-                  <div className="voice-bar" style={{ height: 10 }} />
-                </div>
-                <span className="font-inter text-[10px] font-bold text-[#e9c176] tracking-widest uppercase">
-                  Voice Engine Active
-                </span>
-              </div>
-
-              {/* HUD — top right */}
-              <div className="absolute top-4 right-4 flex space-x-2 pointer-events-none">
-                <span className="bg-[#272a2c]/80 backdrop-blur px-3 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider text-[#d1c5b4]">
-                  {selectedTranslation.abbreviation}
-                </span>
-                {isProjecting && (
-                  <span className="bg-[#e9c176]/20 backdrop-blur px-3 py-1 rounded-md text-[10px] font-bold text-[#e9c176] border border-[#e9c176]/20 uppercase tracking-wider">
-                    LIVE
-                  </span>
-                )}
-              </div>
-
-              {/* Hover controls — bottom */}
-              <div className="absolute bottom-4 left-4 right-4 flex justify-between items-center bg-[#272a2c]/50 backdrop-blur-sm p-3 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity">
-                <div className="flex items-center space-x-3">
-                  <button onClick={handlePrevVerse} disabled={!currentVerse} title="Previous verse"
-                    className="text-[#e0e3e5] disabled:opacity-30 hover:text-[#e9c176] transition-colors">
-                    <span className="material-symbols-outlined text-lg">skip_previous</span>
-                  </button>
-                  <button onClick={handleNextVerse} disabled={!currentVerse} title="Next verse"
-                    className="text-[#e0e3e5] disabled:opacity-30 hover:text-[#e9c176] transition-colors">
-                    <span className="material-symbols-outlined text-lg">skip_next</span>
-                  </button>
-                  <button onClick={clearDisplay} disabled={!currentVerse} title="Clear screen"
-                    className="text-[#e0e3e5] disabled:opacity-30 hover:text-red-400 transition-colors">
-                    <span className="material-symbols-outlined text-lg">stop_circle</span>
-                  </button>
-                </div>
-                <button onClick={openProjectionWindow} title="Open full-screen projection"
-                  className="text-[#e9c176] hover:brightness-110 transition-opacity">
-                  <span className="material-symbols-outlined text-lg">open_in_new</span>
-                </button>
-              </div>
-            </section>
-
-            {/* ── Verse Controller Pane ──────────────────── */}
-            <section
-              className="bg-[#1d2022] rounded-xl border border-[#4e4639]/10 flex flex-col shrink-0 transition-all duration-200 overflow-hidden"
-              style={{ height: showInputBar ? '288px' : '192px' }}
-            >
-              <div className="flex justify-between items-center px-5 lg:px-6 pt-5 pb-3 shrink-0">
-                <h3 className="font-inter text-[10px] font-bold uppercase tracking-widest text-[#d1c5b4] opacity-80">
-                  VERSE CONTROLLER
-                </h3>
-                <select
-                  value={selectedTranslation.id}
-                  onChange={e => { const t = translations.find(t => t.id === e.target.value); if (t) setSelectedTranslation(t); }}
-                  className="bg-[#272a2c] border border-[#4e4639]/20 text-[#d1c5b4] text-[10px] rounded-lg px-2 py-1 focus:outline-none focus:border-[#e9c176]/50 lg:hidden"
-                >
-                  {translations.map(t => <option key={t.id} value={t.id}>{t.abbreviation}</option>)}
-                </select>
-              </div>
-
-              {/* Slide-in input bar */}
-              {showInputBar && (
-                <form onSubmit={handleManualSubmit} className="flex gap-2 px-5 lg:px-6 pb-3 shrink-0">
-                  <input
-                    type="text"
-                    value={manualInput}
-                    onChange={e => setManualInput(e.target.value)}
-                    placeholder="John 3:16 · 'next verse' · 'switch to KJV'…"
-                    className="flex-1 bg-[#272a2c] border border-[#4e4639]/30 rounded-lg px-3 py-2 text-sm text-[#e0e3e5] placeholder-[#9a8f80]/40 focus:outline-none focus:border-[#e9c176]/50"
-                    autoFocus
-                  />
-                  <button type="submit" disabled={isManualLoading || !manualInput.trim()}
-                    className="px-4 py-2 rounded-lg text-sm font-bold text-[#412d00] bg-[#e9c176] disabled:opacity-40 hover:brightness-105 transition-all shrink-0">
-                    {isManualLoading ? '…' : 'Go'}
-                  </button>
-                  <button type="button" onClick={() => { setShowInputBar(false); setManualInput(''); }}
-                    className="px-3 py-2 rounded-lg text-[#9a8f80] hover:text-[#d1c5b4] bg-[#272a2c] transition-colors text-sm">
-                    ×
-                  </button>
-                </form>
-              )}
-
-              {/* Buttons */}
-              <div className="flex-1 flex gap-3 lg:gap-4 px-5 lg:px-6 pb-5 lg:pb-6 min-h-0">
-                {/* NEXT VERSE */}
-                <button
-                  onClick={handleNextVerse}
-                  disabled={!currentVerse}
-                  className="flex-1 bg-[#e9c176] text-[#412d00] rounded-xl flex flex-col items-center justify-center active:scale-[0.97] transition-all hover:brightness-105 active-gold-glow disabled:opacity-40 disabled:cursor-not-allowed"
-                >
-                  <span className="material-symbols-outlined text-3xl mb-1">skip_next</span>
-                  <span className="font-inter text-[10px] font-bold uppercase tracking-widest">NEXT VERSE</span>
-                  {currentVerse && (
-                    <span className="font-inter text-[9px] mt-0.5 opacity-60">
-                      {currentVerse.book} {currentVerse.chapter}:{currentVerse.verseStart + 1}
-                    </span>
-                  )}
-                </button>
-
-                {/* 6-button grid */}
-                <div className="flex-1 grid grid-cols-3 gap-2">
-
-                  {/* Edit Slide — toggles input bar */}
-                  <button
-                    onClick={() => setShowInputBar(p => !p)}
-                    className={`rounded-xl flex flex-col items-center justify-center transition-colors border text-xs ${showInputBar ? 'bg-[#e9c176]/10 border-[#e9c176]/30 text-[#e9c176]' : 'bg-[#272a2c] hover:bg-[#323537] text-[#e0e3e5] border-[#4e4639]/10'}`}
-                  >
-                    <span className={`material-symbols-outlined mb-1 text-lg ${showInputBar ? '' : 'text-[#e9c176]'}`}>edit</span>
-                    <span className="font-semibold">Edit Slide</span>
-                  </button>
-
-                  {/* Prev Verse */}
-                  <button
-                    onClick={handlePrevVerse}
-                    disabled={!currentVerse}
-                    className="bg-[#272a2c] hover:bg-[#323537] text-[#e0e3e5] rounded-xl flex flex-col items-center justify-center transition-colors border border-[#4e4639]/10 disabled:opacity-40 text-xs"
-                  >
-                    <span className="material-symbols-outlined mb-1 text-lg">skip_previous</span>
-                    <span className="font-semibold">Prev Verse</span>
-                  </button>
-
-                  {/* Voice Input */}
-                  <button
-                    onClick={isListening ? stopListening : startListening}
-                    className={`rounded-xl flex flex-col items-center justify-center transition-colors border overflow-hidden text-xs ${isListening ? 'bg-[#e9c176]/10 border-[#e9c176]/30' : 'bg-[#272a2c] hover:bg-[#323537] text-[#e0e3e5] border-[#4e4639]/10'}`}
-                  >
-                    {isListening ? (
-                      <div className="waveform-container active flex mb-1" style={{ height: 20 }}>
-                        {[30, 50, 70, 50, 30].map((h, i) => (
-                          <div key={i} className="voice-bar" style={{ height: h + '%' }} />
-                        ))}
-                      </div>
-                    ) : (
-                      <span className="material-symbols-outlined mb-1 text-lg text-[#e9c176]">mic</span>
-                    )}
-                    <span className={`font-semibold ${isListening ? 'text-[#e9c176]' : ''}`}>
-                      {isListening ? 'Listening…' : 'Voice Input'}
-                    </span>
-                  </button>
-
-                  {/* Clear */}
-                  <button
-                    onClick={clearDisplay}
-                    disabled={!currentVerse}
-                    className="bg-[#272a2c] hover:bg-[#323537] text-[#e0e3e5] rounded-xl flex flex-col items-center justify-center transition-colors border border-[#4e4639]/10 disabled:opacity-40 text-xs"
-                  >
-                    <span className="material-symbols-outlined mb-1 text-lg">stop_circle</span>
-                    <span className="font-semibold">Clear</span>
-                  </button>
-
-                  {/* Share */}
-                  <button
-                    onClick={() => setShowCongLink(p => !p)}
-                    className={`rounded-xl flex flex-col items-center justify-center transition-colors border text-xs ${showCongLink ? 'bg-[#e9c176]/10 border-[#e9c176]/30 text-[#e9c176]' : 'bg-[#272a2c] hover:bg-[#323537] text-[#e0e3e5] border-[#4e4639]/10'}`}
-                  >
-                    <span className={`material-symbols-outlined mb-1 text-lg ${showCongLink ? '' : 'text-[#b7c8e1]'}`}>share</span>
-                    <span className="font-semibold">Share</span>
-                  </button>
-
-                  {/* Export */}
-                  <button
-                    onClick={() => exportSessionText(session)}
-                    disabled={!session.length}
-                    className="bg-[#272a2c] hover:bg-[#323537] text-[#e0e3e5] rounded-xl flex flex-col items-center justify-center transition-colors border border-[#4e4639]/10 disabled:opacity-40 text-xs"
-                  >
-                    <span className="material-symbols-outlined mb-1 text-lg">download</span>
-                    <span className="font-semibold">Export</span>
-                  </button>
-                </div>
-              </div>
-            </section>
-          </div>
-
-          {/* ── Right Column: Queue Sidebar ──────────────── */}
-          <aside className="w-72 lg:w-80 flex-col bg-[#1d2022] rounded-xl border border-[#4e4639]/10 overflow-hidden shrink-0 hidden sm:flex">
-
-            {/* Sidebar tab bar */}
-            <div className="border-b border-[#4e4639]/10 bg-[#272a2c]/50 shrink-0">
-              <div className="flex">
-                {SIDEBAR_TABS.map(t => (
-                  <button key={t.key} onClick={() => setSidebarTab(t.key)}
-                    className={`flex-1 py-3 text-[9px] font-bold uppercase tracking-widest transition-colors border-b-2 relative ${sidebarTab === t.key ? 'text-[#e9c176] border-[#e9c176]' : 'text-[#d1c5b4] hover:text-[#e9c176] border-transparent'}`}
-                  >
-                    {t.label}
-                    {t.key === 'crossrefs' && crossRefs.length > 0 && (
-                      <span className="absolute -top-0.5 right-1 bg-[#e9c176]/20 text-[#e9c176] text-[8px] rounded-full px-1 leading-tight">
-                        {crossRefs.length}
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Sidebar body — Schedule gets its own flex container; others scroll */}
-            {sidebarTab === 'schedule' ? (
-              <div className="flex-1 overflow-hidden p-4">
-                <SchedulePanel
-                  onLoadVerse={ref => { loadAndDisplayVerse(ref); setSidebarTab('queue'); }}
-                  onBroadcast={broadcast}
-                  colors={colors}
-                />
-              </div>
-            ) : (
-            <div className="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-4">
-
-              {/* ── Queue tab ────────────────────────────── */}
-              {sidebarTab === 'queue' && (
-                <>
-                  {currentVerse && (
-                    <div className="opacity-50 pointer-events-none scale-[0.97] origin-left">
-                      <p className="font-inter text-[10px] font-bold text-[#e9c176] mb-2 uppercase tracking-widest">
-                        Now Showing
-                      </p>
-                      <div className="bg-[#e9c176]/5 border border-[#e9c176]/20 rounded-lg p-3">
-                        <p className="font-inter text-xs font-bold text-[#e9c176]">{currentVerse.reference}</p>
-                        <p className="font-inter text-[10px] line-clamp-1 text-[#d1c5b4]/70 mt-0.5">{currentVerse.text}</p>
-                      </div>
+                  </form>
+                  {session.length > 0 && (
+                    <div className="flex gap-3">
+                      <button onClick={() => exportSessionText(session)} className="text-[#4a5a6a] hover:text-[#8a8a8a] font-sans text-xs transition-colors">Export .txt</button>
+                      <span className="text-[#2a3a4a]">·</span>
+                      <button onClick={clearDisplay} className="text-[#4a5a6a] hover:text-red-400 font-sans text-xs transition-colors">Clear display</button>
                     </div>
                   )}
+                </div>
+              </>
+            )}
 
-                  <div className="space-y-2">
-                    <p className="font-inter text-[10px] font-bold text-[#d1c5b4]/50 uppercase tracking-widest">
-                      {session.length > 0 ? 'Session History' : 'No verses yet — start listening'}
-                    </p>
-                    {[...session].reverse().slice(0, 15).map((v, i) => (
-                      <div key={i}
-                        className="group cursor-pointer bg-[#191c1e] border border-[#4e4639]/10 hover:border-[#e9c176]/30 rounded-lg p-3 transition-all hover:translate-x-0.5"
-                      >
-                        <div className="flex justify-between items-start mb-1">
-                          <span className="font-inter text-xs font-bold text-[#e0e3e5]">{v.reference}</span>
-                          <span className="font-inter text-[9px] text-[#d1c5b4]/50 shrink-0 ml-2">
-                            {new Date(v.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                          </span>
+            {/* Cross-refs tab */}
+            {activeTab === 'crossrefs' && (
+              isLoadingXRefs
+                ? <p className="text-center py-10 text-[#4a5a6a] font-sans text-sm animate-pulse">Generating cross-references…</p>
+                : <CrossReferencePanel crossRefs={crossRefs} onSelectRef={handleSelectCrossRef} />
+            )}
+
+            {/* History tab */}
+            {activeTab === 'history' && (
+              <>
+                <div className="flex items-center justify-between mb-3 shrink-0">
+                  <h3 className="text-[#5a6a7a] font-sans text-xs uppercase tracking-wider">Session History</h3>
+                  {session.length > 0 && <button onClick={() => exportSessionText(session)} className="text-[#4a5a6a] hover:text-[#d4af37] font-sans text-xs transition-colors">Export .txt</button>}
+                </div>
+                {session.length === 0
+                  ? <p className="text-[#4a5a6a] font-sans text-sm text-center py-10 italic">No passages displayed yet.</p>
+                  : (
+                    <div className="space-y-2">
+                      {[...session].reverse().map((v, i) => (
+                        <div key={i} onClick={() => { setCurrentVerse(v); setActiveTab('display'); }}
+                          className="bg-[#0d1b2a] border border-[#1e3050] hover:border-[#d4af37]/30 rounded-lg px-4 py-3 cursor-pointer transition-colors">
+                          <div className="flex items-center justify-between mb-1">
+                            <span className="text-[#d4af37] font-sans text-sm font-semibold">{v.reference}</span>
+                            <span className="text-[#4a5a6a] font-sans text-xs">{new Date(v.timestamp).toLocaleTimeString()}</span>
+                          </div>
+                          <p className="text-[#7a8a9a] font-serif text-xs line-clamp-1">"{v.text}"</p>
                         </div>
-                        <p className="font-inter text-[11px] text-[#d1c5b4]/70 line-clamp-2 italic">"{v.text}"</p>
-                        <div className="mt-2 flex space-x-3 opacity-0 group-hover:opacity-100 transition-opacity">
-                          <button
-                            onClick={() => {
-                              setCurrentVerse(v);
-                              broadcastRef.current?.postMessage({ type: 'verse', verse: v });
-                            }}
-                            className="font-inter text-[10px] font-bold text-[#e9c176] hover:underline uppercase tracking-wider"
-                          >
-                            Project Now
-                          </button>
-                          <button
-                            onClick={() => setSession(prev => prev.filter((_, j) => j !== session.length - 1 - i))}
-                            className="font-inter text-[10px] font-bold text-[#d1c5b4]/60 hover:underline uppercase tracking-wider"
-                          >
-                            Remove
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                    {session.length > 15 && (
-                      <p className="font-inter text-[10px] text-center text-[#9a8f80]/60">
-                        +{session.length - 15} older verses
-                      </p>
-                    )}
-                  </div>
+                      ))}
+                    </div>
+                  )}
+              </>
+            )}
 
-                  <div className="pt-3 border-t border-[#4e4639]/10">
-                    <p className="font-inter text-[10px] font-bold text-[#d1c5b4]/50 uppercase tracking-widest mb-3">
-                      Hymns / Songs
-                    </p>
-                    <Link to="/songs"
-                      className="flex items-center gap-2 bg-[#323537]/30 border border-dashed border-[#4e4639]/30 rounded-lg p-3 text-[#d1c5b4] hover:text-[#e9c176] hover:border-[#e9c176]/30 transition-colors"
-                    >
-                      <span className="material-symbols-outlined text-sm">queue_music</span>
-                      <span className="font-inter text-xs italic">Open Song Lyrics</span>
-                    </Link>
-                  </div>
-                </>
-              )}
+            {/* Transcript tab */}
+            {activeTab === 'transcript' && (
+              <>
+                <div className="flex items-center justify-between mb-3 shrink-0">
+                  <h3 className="text-[#5a6a7a] font-sans text-xs uppercase tracking-wider">Live Transcript</h3>
+                  <button onClick={() => { transcriptChunksRef.current = []; setLiveTranscript(''); }}
+                    className="text-[#4a5a6a] hover:text-red-400 font-sans text-xs transition-colors">Clear</button>
+                </div>
+                <div className="bg-[#0d1b2a] border border-[#1e3050] rounded-xl p-4 flex-1 overflow-y-auto min-h-[200px]">
+                  {liveTranscript
+                    ? <p className="text-[#c8b89a] font-serif text-sm leading-relaxed whitespace-pre-wrap">{liveTranscript}</p>
+                    : <p className="text-[#3a4a5a] font-serif text-sm italic">Transcript will appear here while listening…</p>}
+                </div>
+              </>
+            )}
+          </div>
+        </main>
 
-              {/* ── Cross-refs tab ────────────────────────── */}
-              {sidebarTab === 'crossrefs' && (
-                isLoadingXRefs ? (
-                  <p className="text-center py-10 text-[#d1c5b4]/50 text-sm animate-pulse">
-                    Generating cross-references…
-                  </p>
-                ) : crossRefs.length === 0 ? (
-                  <p className="text-center py-10 text-[#d1c5b4]/30 text-sm italic">
-                    Load a verse to see cross-references.
-                  </p>
-                ) : (
-                  <CrossReferencePanel crossRefs={crossRefs} onSelectRef={handleSelectCrossRef} />
-                )
-              )}
+        {/* Projection preview panel */}
+        {displayMode === 'projection' && (
+          <div className="flex-1 overflow-hidden">
+            <ProjectionPreview
+              verse={currentVerse}
+              church={church}
+              fontSize={projFontSize}
+              onFontChange={delta => setProjFontSize(prev => Math.min(5, Math.max(1, prev + delta)))}
+              onClear={clearDisplay}
+              onOpen={openProjectionWindow}
+              isProjecting={isProjecting}
+            />
+          </div>
+        )}
 
-              {/* ── Transcript tab ────────────────────────── */}
-              {sidebarTab === 'transcript' && (
-                <>
-                  <div className="flex items-center justify-between">
-                    <p className="font-inter text-[10px] font-bold text-[#d1c5b4]/50 uppercase tracking-widest">
-                      Live Transcript
-                    </p>
-                    <button
-                      onClick={() => { transcriptChunksRef.current = []; setLiveTranscript(''); }}
-                      className="font-inter text-[10px] text-[#d1c5b4]/50 hover:text-red-400 transition-colors"
-                    >
-                      Clear
-                    </button>
-                  </div>
-                  <div className="bg-[#191c1e] border border-[#4e4639]/10 rounded-xl p-3 min-h-[150px]">
-                    {liveTranscript
-                      ? <p className="text-[#d1c5b4] text-xs leading-relaxed whitespace-pre-wrap font-serif">{liveTranscript}</p>
-                      : <p className="text-[#9a8f80]/40 text-xs italic">Transcript appears here while listening…</p>
-                    }
-                  </div>
-                </>
-              )}
+        {/* Side panel cross-refs */}
+        {displayMode === 'sidepanel' && (
+          <aside className="w-80 bg-[#0d1b2a] flex flex-col overflow-hidden shrink-0">
+            <div className="px-4 py-3 border-b border-[#1e3050] shrink-0">
+              <h3 className="font-sans text-xs uppercase tracking-widest font-semibold" style={{ color: church?.primary_color || '#d4af37' }}>Cross-References</h3>
             </div>
-            )} {/* end schedule conditional */}
-
-            {/* Stats footer */}
-            <div className="p-4 bg-[#272a2c]/50 border-t border-[#4e4639]/10 shrink-0">
-              <div className="flex justify-between font-inter text-[10px] font-bold text-[#d1c5b4]/70 uppercase tracking-widest mb-1.5">
-                <span>Session Verses</span>
-                <span>{session.length}</span>
-              </div>
-              <div className="w-full h-1 bg-[#4e4639]/20 rounded-full">
-                <div
-                  className="h-full bg-[#b7c8e1] rounded-full transition-all duration-500"
-                  style={{ width: `${Math.min(100, (session.length / 20) * 100)}%` }}
-                />
-              </div>
+            <div className="flex-1 overflow-y-auto p-3">
+              {isLoadingXRefs
+                ? <p className="text-center py-8 text-[#4a5a6a] font-sans text-sm animate-pulse">Generating…</p>
+                : <CrossReferencePanel crossRefs={crossRefs} onSelectRef={handleSelectCrossRef} />}
             </div>
           </aside>
-        </div>
-      </main>
+        )}
+      </div>
+
+      {/* Mobile bottom nav */}
+      {displayMode === 'mobile' && (
+        <nav className="bg-[#0d1b2a] border-t border-[#1e3050] flex justify-around py-2 shrink-0">
+          {['display','crossrefs','history'].map(tab => (
+            <button key={tab} onClick={() => setActiveTab(tab)}
+              className={`flex flex-col items-center gap-0.5 px-4 py-1 rounded-lg font-sans text-xs transition-colors ${activeTab === tab ? '' : 'text-[#4a5a6a]'}`}
+              style={activeTab === tab ? { color: church?.primary_color || '#d4af37' } : {}}>
+              <span className="text-lg">{tab === 'display' ? '📖' : tab === 'crossrefs' ? '🔗' : '📋'}</span>
+              <span>{TAB_LABELS[tab]}</span>
+            </button>
+          ))}
+        </nav>
+      )}
     </div>
   );
 }
