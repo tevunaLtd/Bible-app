@@ -5,3 +5,63 @@
 body {
   font-family: 'EB Garamond', Georgia, serif;
 }
+
+/* ── Material Symbols icon font ─────────────────────────────── */
+.material-symbols-outlined {
+  font-family: 'Material Symbols Outlined';
+  font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+  font-style: normal;
+  display: inline-block;
+  line-height: 1;
+  text-transform: none;
+  letter-spacing: normal;
+  white-space: nowrap;
+  word-wrap: normal;
+  direction: ltr;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+/* ── Voice waveform bars ────────────────────────────────────── */
+@keyframes reverent-bar {
+  0%, 100% { transform: scaleY(0.5); opacity: 0.6; }
+  50%       { transform: scaleY(1.2); opacity: 1;   }
+}
+
+.waveform-container {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 20px;
+}
+
+.voice-bar {
+  width: 2px;
+  min-height: 4px;
+  background-color: #e9c176;
+  border-radius: 99px;
+  box-shadow: 0 0 6px rgba(233, 193, 118, 0.4);
+  transform-origin: center;
+}
+
+/* Animate only when parent has .active */
+.active .voice-bar                   { animation: reverent-bar 1.2s ease-in-out infinite; }
+.active .voice-bar:nth-child(2)      { animation-delay: 0.10s; animation-duration: 1.5s; }
+.active .voice-bar:nth-child(3)      { animation-delay: 0.20s; animation-duration: 1.8s; }
+.active .voice-bar:nth-child(4)      { animation-delay: 0.30s; animation-duration: 1.3s; }
+.active .voice-bar:nth-child(5)      { animation-delay: 0.40s; animation-duration: 1.6s; }
+
+/* Invert bar colour when inside a gold-background button */
+.voice-bar-dark {
+  background-color: #412d00;
+  box-shadow: none;
+}
+
+/* ── Glow effects ────────────────────────────────────────────── */
+.sacred-glow      { box-shadow: 0 0 20px rgba(197, 160, 89, 0.15); }
+.active-gold-glow { box-shadow: inset 0 0 8px rgba(197, 160, 89, 0.2); }
+
+/* ── Custom scrollbar ────────────────────────────────────────── */
+.custom-scrollbar::-webkit-scrollbar       { width: 4px; }
+.custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
+.custom-scrollbar::-webkit-scrollbar-thumb { background: #4e4639; border-radius: 10px; }
