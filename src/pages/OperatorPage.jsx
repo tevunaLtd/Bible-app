@@ -1043,7 +1043,16 @@ export default function OperatorPage() {
               </div>
             </div>
 
-            {/* Sidebar body */}
+            {/* Sidebar body — Schedule gets its own flex container; others scroll */}
+            {sidebarTab === 'schedule' ? (
+              <div className="flex-1 overflow-hidden p-4">
+                <SchedulePanel
+                  onLoadVerse={ref => { loadAndDisplayVerse(ref); setSidebarTab('queue'); }}
+                  onBroadcast={broadcast}
+                  colors={colors}
+                />
+              </div>
+            ) : (
             <div className="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-4">
 
               {/* ── Queue tab ────────────────────────────── */}
@@ -1116,15 +1125,6 @@ export default function OperatorPage() {
                 </>
               )}
 
-              {/* ── Schedule tab ─────────────────────────── */}
-              {sidebarTab === 'schedule' && (
-                <SchedulePanel
-                  onLoadVerse={ref => { loadAndDisplayVerse(ref); setSidebarTab('queue'); }}
-                  onBroadcast={broadcast}
-                  colors={colors}
-                />
-              )}
-
               {/* ── Cross-refs tab ────────────────────────── */}
               {sidebarTab === 'crossrefs' && (
                 isLoadingXRefs ? (
@@ -1163,6 +1163,7 @@ export default function OperatorPage() {
                 </>
               )}
             </div>
+            )} {/* end schedule conditional */}
 
             {/* Stats footer */}
             <div className="p-4 bg-[#272a2c]/50 border-t border-[#4e4639]/10 shrink-0">
