@@ -720,6 +720,7 @@ export default function OperatorPage() {
           {/* Nav */}
           <Link to="/admin"   className="text-[#3a4a5a] hover:text-[#8a8a8a] font-sans text-xs px-1 transition-colors hidden sm:inline">Admin</Link>
           <Link to="/dashboard" className="text-[#3a4a5a] hover:text-[#8a8a8a] font-sans text-xs px-1 transition-colors hidden sm:inline">Dashboard</Link>
+          {profile?.role === 'super_admin' && <Link to="/superadmin" className="text-[#d4af37] hover:text-[#f5ead6] font-sans text-xs px-1 transition-colors hidden sm:inline">Super Admin</Link>}
           <Link to="/archive" className="text-[#3a4a5a] hover:text-[#8a8a8a] font-sans text-xs px-1 transition-colors hidden sm:inline">Archive</Link>
           <button
             onClick={() => { setShowSettings(p => !p); setSettingsSaved(false); setSettingsAnthKey(''); setSettingsBibleKey(''); }}

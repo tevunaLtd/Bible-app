@@ -220,6 +220,10 @@ be generated when the first API functions are added.
 4. Add branch/profile management and audit events.
 5. Tighten tenant RLS with security-definer membership/permission functions;
    preserve public read access only for published live projection state.
+6. Add a dedicated `/superadmin` platform command centre for cross-tenant
+   operations, platform status controls, subscription readiness, and audited
+   administrative actions. The global subscription flag is stored but remains
+   non-blocking until the provider/webhook phase is complete.
 
 ### Phase 3 — Sermon lifecycle
 

@@ -245,6 +245,59 @@ AS $$
   );
 $$;
 
+CREATE OR REPLACE FUNCTION public.is_platform_super_admin()
+RETURNS BOOLEAN
+LANGUAGE SQL
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.profiles
+    WHERE id = auth.uid()
+      AND role = 'super_admin'
+  );
+$$;
+
+-- ── Platform control plane ───────────────────────────────────────────────────
+
+ALTER TABLE public.organizations
+  ADD COLUMN IF NOT EXISTS platform_status TEXT NOT NULL DEFAULT 'active'
+  CHECK (platform_status IN ('active', 'suspended'));
+
+ALTER TABLE public.churches
+  ADD COLUMN IF NOT EXISTS platform_status TEXT NOT NULL DEFAULT 'active'
+  CHECK (platform_status IN ('active', 'suspended'));
+ALTER TABLE public.churches
+  ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMPTZ;
+ALTER TABLE public.churches
+  ADD COLUMN IF NOT EXISTS suspended_by UUID REFERENCES auth.users(id) ON DELETE SET NULL;
+
+CREATE TABLE IF NOT EXISTS public.platform_settings (
+  id                              SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  subscription_enforcement_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  updated_by                      UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+  updated_at                      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+INSERT INTO public.platform_settings (id, subscription_enforcement_enabled)
+VALUES (1, FALSE)
+ON CONFLICT (id) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS public.platform_activity_logs (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  actor_id    UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+  action      TEXT NOT NULL,
+  entity_type TEXT,
+  entity_id   UUID,
+  metadata    JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS platform_activity_created_idx
+  ON public.platform_activity_logs(created_at DESC);
+
 -- ── RLS for new tables ───────────────────────────────────────────────────────
 
 ALTER TABLE public.church_branches ENABLE ROW LEVEL SECURITY;
@@ -256,6 +309,8 @@ ALTER TABLE public.church_subscriptions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.subscription_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.church_usage_counters ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.activity_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.platform_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.platform_activity_logs ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS branches_read ON public.church_branches;
 CREATE POLICY branches_read ON public.church_branches FOR SELECT TO authenticated
@@ -306,6 +361,34 @@ CREATE POLICY activity_insert ON public.activity_logs FOR INSERT TO authenticate
     actor_id = auth.uid()
     AND public.is_church_member(church_id)
   );
+
+DROP POLICY IF EXISTS platform_settings_super_admin ON public.platform_settings;
+CREATE POLICY platform_settings_super_admin ON public.platform_settings FOR ALL TO authenticated
+  USING (public.is_platform_super_admin())
+  WITH CHECK (public.is_platform_super_admin());
+
+DROP POLICY IF EXISTS platform_activity_read ON public.platform_activity_logs;
+CREATE POLICY platform_activity_read ON public.platform_activity_logs FOR SELECT TO authenticated
+  USING (public.is_platform_super_admin());
+
+DROP POLICY IF EXISTS platform_activity_insert ON public.platform_activity_logs;
+CREATE POLICY platform_activity_insert ON public.platform_activity_logs FOR INSERT TO authenticated
+  WITH CHECK (public.is_platform_super_admin() AND actor_id = auth.uid());
+
+DROP POLICY IF EXISTS organizations_super_admin_update ON public.organizations;
+CREATE POLICY organizations_super_admin_update ON public.organizations FOR UPDATE TO authenticated
+  USING (public.is_platform_super_admin())
+  WITH CHECK (public.is_platform_super_admin());
+
+DROP POLICY IF EXISTS churches_super_admin_update ON public.churches;
+CREATE POLICY churches_super_admin_update ON public.churches FOR UPDATE TO authenticated
+  USING (public.is_platform_super_admin())
+  WITH CHECK (public.is_platform_super_admin());
+
+DROP POLICY IF EXISTS profiles_super_admin_update ON public.profiles;
+CREATE POLICY profiles_super_admin_update ON public.profiles FOR UPDATE TO authenticated
+  USING (public.is_platform_super_admin())
+  WITH CHECK (public.is_platform_super_admin());
 
 -- Provider webhooks and subscription writes must use an Edge Function/service
 -- role. There is intentionally no client policy for subscription_events or

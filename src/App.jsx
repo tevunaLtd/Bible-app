@@ -24,6 +24,7 @@ import AdminPage        from './pages/AdminPage';
 import ArchivePage      from './pages/ArchivePage';
 import SongsPage        from './pages/SongsPage';
 import DashboardPage    from './pages/DashboardPage';
+import SuperAdminPage   from './pages/SuperAdminPage';
 import CongregationPage from './pages/CongregationPage';
 import ProjectionPage   from './pages/ProjectionPage';
 
@@ -42,10 +43,18 @@ function ProtectedRoute({ children }) {
   if (!session) return <Navigate to="/login" replace />;
 
   // Local mode has church_id = 'local' — skip setup redirect
-  if (!isLocalMode && profile && !profile.church_id && location.pathname !== '/setup') {
+  if (!isLocalMode && profile && !profile.church_id && profile.role !== 'super_admin' && location.pathname !== '/setup') {
     return <Navigate to="/setup" replace />;
   }
 
+  return children;
+}
+
+function SuperAdminRoute({ children }) {
+  const { session, profile, loading } = useAuth();
+  if (loading) return <div className="min-h-screen bg-[#0d1b2a] flex items-center justify-center"><span className="text-[#d4af37] font-serif text-xl animate-pulse">Loading…</span></div>;
+  if (!session) return <Navigate to="/login" replace />;
+  if (profile?.role !== 'super_admin') return <Navigate to="/dashboard" replace />;
   return children;
 }
 
@@ -64,6 +73,7 @@ function AppRoutes() {
       <Route path="/archive"  element={<ProtectedRoute><ArchivePage /></ProtectedRoute>} />
       <Route path="/songs"    element={<ProtectedRoute><SongsPage /></ProtectedRoute>} />
       <Route path="/dashboard" element={<ProtectedRoute><DashboardPage /></ProtectedRoute>} />
+      <Route path="/superadmin" element={<ProtectedRoute><SuperAdminRoute><SuperAdminPage /></SuperAdminRoute></ProtectedRoute>} />
 
       {/* Default: go to operator */}
       <Route path="*" element={<Navigate to="/operator" replace />} />
