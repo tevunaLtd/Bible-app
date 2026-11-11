@@ -396,6 +396,13 @@ After completion, `refreshProfile()` re-reads from Supabase and React Router nav
 
 > Run `supabase/schema.sql` once in the **Supabase SQL Editor** to create all tables, triggers, and policies.
 
+For the Church Management System foundation, run
+`supabase/migrations/20261111000000_chms_foundation.sql` after the base schema.
+It adds branches, memberships, granular permissions, activity logging, and
+the subscription/event ledger. Billing is not active until a provider-backed
+Edge Function and verified webhooks are configured. See
+`CHURCH_MANAGEMENT_PLAN.md` for the rollout plan.
+
 ### Table: `organizations`
 
 Top-level white-label entity. One organisation can own many churches.
