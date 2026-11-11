@@ -190,6 +190,7 @@ export default function AdminPage() {
         <span className="text-[#5a6a7a] font-sans text-sm">{org?.name}</span>
         <div className="ml-auto flex items-center gap-4">
           <Link to="/operator" className="text-[#6a7a8a] hover:text-[#c8b89a] font-sans text-sm transition-colors">← Operator</Link>
+          <Link to="/dashboard" className="text-[#6a7a8a] hover:text-[#c8b89a] font-sans text-sm transition-colors">Dashboard</Link>
           <Link to="/archive"  className="text-[#6a7a8a] hover:text-[#c8b89a] font-sans text-sm transition-colors">Archive</Link>
           <button onClick={signOut} className="text-[#6a7a8a] hover:text-red-400 font-sans text-sm transition-colors">Sign out</button>
         </div>

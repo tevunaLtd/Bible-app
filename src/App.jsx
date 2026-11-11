@@ -23,6 +23,7 @@ import OperatorPage     from './pages/OperatorPage';
 import AdminPage        from './pages/AdminPage';
 import ArchivePage      from './pages/ArchivePage';
 import SongsPage        from './pages/SongsPage';
+import DashboardPage    from './pages/DashboardPage';
 import CongregationPage from './pages/CongregationPage';
 import ProjectionPage   from './pages/ProjectionPage';
 
@@ -62,6 +63,7 @@ function AppRoutes() {
       <Route path="/admin"    element={<ProtectedRoute><AdminPage /></ProtectedRoute>} />
       <Route path="/archive"  element={<ProtectedRoute><ArchivePage /></ProtectedRoute>} />
       <Route path="/songs"    element={<ProtectedRoute><SongsPage /></ProtectedRoute>} />
+      <Route path="/dashboard" element={<ProtectedRoute><DashboardPage /></ProtectedRoute>} />
 
       {/* Default: go to operator */}
       <Route path="*" element={<Navigate to="/operator" replace />} />
