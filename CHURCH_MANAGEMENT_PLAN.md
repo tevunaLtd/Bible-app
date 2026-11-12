@@ -224,6 +224,9 @@ be generated when the first API functions are added.
    operations, platform status controls, subscription readiness, and audited
    administrative actions. The global subscription flag is stored but remains
    non-blocking until the provider/webhook phase is complete.
+7. Add the first trusted Edge Function boundary for billing checkout and
+   webhook handling. It currently validates access and refuses unconfigured
+   providers; it does not pretend to process payments.
 
 ### Phase 3 — Sermon lifecycle
 
