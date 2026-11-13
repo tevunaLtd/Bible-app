@@ -1,0 +1,290 @@
+import express from 'express';
+import cors from 'cors';
+import dotenv from 'dotenv';
+import { randomUUID } from 'node:crypto';
+import { db, initDatabase } from './db.mjs';
+import { newId, issueToken, passwordHash, passwordMatches, requireAuth, requireSuperAdmin, userWithProfile } from './auth.mjs';
+
+dotenv.config();
+
+const app = express();
+app.use(cors());
+app.use(express.json({ limit: '2mb' }));
+
+const TABLE_COLUMNS = {
+  organizations: ['id', 'name', 'slug', 'logo_url', 'platform_status', 'suspended_at', 'suspended_by', 'created_at'],
+  churches: ['id', 'org_id', 'name', 'slug', 'logo_url', 'primary_color', 'bg_color', 'text_color', 'default_translation', 'anthropic_key', 'apibible_key', 'platform_status', 'suspended_at', 'suspended_by', 'created_at'],
+  profiles: ['id', 'org_id', 'church_id', 'role', 'full_name', 'created_at'],
+  live_sessions: ['id', 'church_id', 'verse_text', 'verse_reference', 'translation_name', 'verses', 'is_cleared', 'updated_at'],
+  sermons: ['id', 'church_id', 'title', 'preacher', 'sermon_date', 'notes', 'created_at'],
+  sermon_verses: ['id', 'sermon_id', 'reference', 'book', 'chapter', 'verse_start', 'verse_end', 'verse_text', 'verses', 'translation_name', 'displayed_at'],
+  church_branches: ['id', 'church_id', 'name', 'code', 'address', 'phone', 'is_active', 'created_at'],
+  church_memberships: ['id', 'church_id', 'user_id', 'membership_role', 'status', 'joined_at'],
+  permissions: ['id', 'code', 'description'],
+  role_permissions: ['role_name', 'permission_id'],
+  subscription_plans: ['id', 'code', 'name', 'description', 'price_minor', 'currency', 'billing_interval', 'limits_json', 'is_active', 'created_at'],
+  church_subscriptions: ['id', 'church_id', 'plan_id', 'status', 'provider', 'provider_customer_id', 'provider_subscription_id', 'current_period_start', 'current_period_end', 'created_at', 'updated_at'],
+  subscription_events: ['id', 'church_id', 'provider', 'event_type', 'provider_event_id', 'payload_json', 'processed_at', 'created_at'],
+  church_usage_counters: ['id', 'church_id', 'metric_key', 'period_start', 'period_end', 'used_value', 'updated_at'],
+  activity_logs: ['id', 'church_id', 'actor_id', 'action', 'entity_type', 'entity_id', 'metadata_json', 'created_at'],
+  platform_settings: ['id', 'subscription_enforcement_enabled', 'updated_by', 'updated_at'],
+  platform_activity_logs: ['id', 'actor_id', 'action', 'entity_type', 'entity_id', 'metadata_json', 'created_at'],
+};
+
+const PUBLIC_READ_TABLES = new Set(['churches', 'live_sessions']);
+const ADMIN_ROLES = new Set(['super_admin', 'org_admin', 'church_admin']);
+
+function jsonValue(value) {
+  if (value === undefined || value === null) return value;
+  if (typeof value !== 'object') return value;
+  return JSON.stringify(value);
+}
+
+function publicColumns(table, requested = '*') {
+  const allowed = TABLE_COLUMNS[table];
+  if (!allowed) throw new Error(`Unsupported table: ${table}`);
+  if (requested === '*' || !requested) return allowed.map(column => `\`${column}\``).join(', ');
+  const columns = requested.split(',').map(value => value.trim()).filter(Boolean);
+  if (columns.some(column => !allowed.includes(column))) throw new Error('Unsupported column in query');
+  return columns.map(column => `\`${column}\``).join(', ');
+}
+
+function filtersFor(body, table) {
+  const allowed = TABLE_COLUMNS[table];
+  const filters = Array.isArray(body.filters) ? body.filters : [];
+  const clauses = [];
+  const params = [];
+  for (const filter of filters) {
+    if (!allowed.includes(filter.column) || filter.operator !== 'eq') throw new Error('Only equality filters are supported');
+    clauses.push(`\`${filter.column}\` = ?`);
+    params.push(jsonValue(filter.value));
+  }
+  return { clauses, params };
+}
+
+function scopeFor(table, user, method) {
+  if (!user) {
+    if (method === 'select' && PUBLIC_READ_TABLES.has(table)) return { sql: '1=1', params: [] };
+    throw Object.assign(new Error('Authentication required'), { status: 401 });
+  }
+
+  if (user.role === 'super_admin') return { sql: '1=1', params: [] };
+  // First-run setup creates the organization and church before the profile is
+  // linked to either one. The API still requires an authenticated account.
+  if (method === 'insert' && (table === 'organizations' || table === 'churches' || table === 'live_sessions') && !user.org_id) {
+    return { sql: '1=1', params: [] };
+  }
+  if (['platform_settings', 'platform_activity_logs'].includes(table)) {
+    throw Object.assign(new Error('Super administrator access required'), { status: 403 });
+  }
+
+  if (table === 'profiles') {
+    return ADMIN_ROLES.has(user.role) && user.org_id
+      ? { sql: '`org_id` = ?', params: [user.org_id] }
+      : { sql: '`id` = ?', params: [user.id] };
+  }
+  if (table === 'organizations') return user.org_id
+    ? { sql: '`id` = ?', params: [user.org_id] }
+    : { sql: '1=0', params: [] };
+  if (['churches', 'church_branches', 'church_memberships', 'church_subscriptions', 'church_usage_counters', 'activity_logs'].includes(table)) {
+    if (!user.org_id) return { sql: '1=0', params: [] };
+    return { sql: table === 'churches' ? '`org_id` = ?' : '`church_id` IN (SELECT id FROM churches WHERE org_id = ?)', params: [user.org_id] };
+  }
+  if (table === 'live_sessions' || table === 'sermons') return user.church_id
+    ? { sql: '`church_id` = ?', params: [user.church_id] }
+    : { sql: '1=0', params: [] };
+  if (table === 'sermon_verses') return user.church_id
+    ? { sql: 'EXISTS (SELECT 1 FROM sermons scoped_sermon WHERE scoped_sermon.id = sermon_verses.sermon_id AND scoped_sermon.church_id = ?)', params: [user.church_id] }
+    : { sql: '1=0', params: [] };
+  if (['permissions', 'role_permissions', 'subscription_plans', 'subscription_events'].includes(table)) {
+    if (table === 'subscription_plans') return { sql: '1=1', params: [] };
+    throw Object.assign(new Error('Insufficient permissions'), { status: 403 });
+  }
+  return { sql: '1=0', params: [] };
+}
+
+function appendWhere(clauses, params, scope) {
+  const all = [...clauses, scope.sql];
+  return { sql: all.length ? ` WHERE ${all.join(' AND ')}` : '', params: [...params, ...scope.params] };
+}
+
+function normalizeRow(row) {
+  for (const [key, value] of Object.entries(row)) {
+    if (typeof value === 'string' && ['verses', 'limits_json', 'payload_json', 'metadata_json'].includes(key)) {
+      try { row[key] = JSON.parse(value); } catch { /* keep plain text */ }
+    }
+  }
+  return row;
+}
+
+async function queryRows(req, table, body) {
+  const scope = scopeFor(table, req.user, 'select');
+  const { clauses, params } = filtersFor(body, table);
+  const where = appendWhere(clauses, params, scope);
+  const requested = body.columns || '*';
+  let select = String(requested).includes('sermon_verses(count)')
+    ? null
+    : publicColumns(table, requested);
+  let from = `\`${table}\``;
+  let groupBy = '';
+
+  if (table === 'sermons' && String(requested).includes('sermon_verses(count)')) {
+    select = `s.*, JSON_ARRAY(JSON_OBJECT('count', COUNT(sv.id))) AS sermon_verses`;
+    from = '`sermons` s LEFT JOIN `sermon_verses` sv ON sv.sermon_id = s.id';
+    groupBy = ' GROUP BY s.id';
+  }
+
+  const order = (body.orders || []).map(item => {
+    if (!TABLE_COLUMNS[table].includes(item.column)) throw new Error('Unsupported order column');
+    return `\`${item.column}\` ${item.ascending === false ? 'DESC' : 'ASC'}`;
+  }).join(', ');
+  const limit = Number.isInteger(body.limit) ? Math.max(0, Math.min(body.limit, 500)) : 500;
+  const offset = Number.isInteger(body.offset) ? Math.max(0, body.offset) : 0;
+  const sql = `SELECT ${select} FROM ${from}${where.sql}${groupBy}${order ? ` ORDER BY ${order}` : ''} LIMIT ${limit} OFFSET ${offset}`;
+  const [rows] = await db().execute(sql, where.params);
+  return rows.map(normalizeRow);
+}
+
+async function countRows(req, table, body) {
+  const scope = scopeFor(table, req.user, 'select');
+  const { clauses, params } = filtersFor(body, table);
+  const where = appendWhere(clauses, params, scope);
+  const [rows] = await db().execute(`SELECT COUNT(*) AS count FROM \`${table}\`${where.sql}`, where.params);
+  return Number(rows[0]?.count || 0);
+}
+
+async function insertRows(req, table, body) {
+  const scope = scopeFor(table, req.user, 'insert');
+  if (scope.sql === '1=0') throw Object.assign(new Error('You cannot insert into this scope'), { status: 403 });
+  const source = Array.isArray(body.payload) ? body.payload : [body.payload];
+  const rows = [];
+  for (const input of source) {
+    const row = { ...input };
+    if (!row.id && TABLE_COLUMNS[table].includes('id')) row.id = newId();
+    if (table === 'sermons' && !row.sermon_date) row.sermon_date = new Date().toISOString().slice(0, 10);
+    const keys = Object.keys(row).filter(key => TABLE_COLUMNS[table].includes(key));
+    const values = keys.map(key => jsonValue(row[key]));
+    const placeholders = keys.map(() => '?').join(', ');
+    await db().execute(`INSERT INTO \`${table}\` (${keys.map(key => `\`${key}\``).join(', ')}) VALUES (${placeholders})`, values);
+    rows.push(row);
+  }
+  return rows.length === 1 ? rows[0] : rows;
+}
+
+async function updateRows(req, table, body) {
+  const scope = scopeFor(table, req.user, 'update');
+  const { clauses, params } = filtersFor(body, table);
+  const where = appendWhere(clauses, params, scope);
+  const payload = body.payload || {};
+  const keys = Object.keys(payload).filter(key => TABLE_COLUMNS[table].includes(key) && key !== 'id');
+  if (!keys.length) return [];
+  const values = keys.map(key => jsonValue(payload[key]));
+  const [result] = await db().execute(`UPDATE \`${table}\` SET ${keys.map(key => `\`${key}\` = ?`).join(', ')}${where.sql}`, [...values, ...where.params]);
+  return { count: result.affectedRows };
+}
+
+async function deleteRows(req, table, body) {
+  const scope = scopeFor(table, req.user, 'delete');
+  const { clauses, params } = filtersFor(body, table);
+  const where = appendWhere(clauses, params, scope);
+  const [result] = await db().execute(`DELETE FROM \`${table}\`${where.sql}`, where.params);
+  return { count: result.affectedRows };
+}
+
+async function upsertRows(req, table, body) {
+  const scope = scopeFor(table, req.user, 'insert');
+  if (scope.sql === '1=0') throw Object.assign(new Error('You cannot write into this scope'), { status: 403 });
+  const payload = { ...(body.payload || {}) };
+  if (!payload.id && TABLE_COLUMNS[table].includes('id')) payload.id = newId();
+  if (table === 'live_sessions') {
+    const [existing] = await db().execute('SELECT id FROM live_sessions WHERE church_id = ? LIMIT 1', [payload.church_id]);
+    if (existing[0]) {
+      const updateBody = { ...body, filters: [{ column: 'church_id', operator: 'eq', value: payload.church_id }], payload };
+      return updateRows(req, table, updateBody);
+    }
+  }
+  return insertRows(req, table, { ...body, payload });
+}
+
+app.get('/api/health', (_req, res) => res.json({ ok: true, database: 'mysql' }));
+
+app.post('/api/auth/signup', async (req, res) => {
+  try {
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const password = String(req.body.password || '');
+    const fullName = String(req.body.options?.data?.full_name || '').trim() || email;
+    if (!email || password.length < 8) return res.status(400).json({ error: 'A valid email and an 8-character password are required' });
+    const [existing] = await db().execute('SELECT id FROM users WHERE email = ? LIMIT 1', [email]);
+    if (existing[0]) return res.status(409).json({ error: 'User already registered' });
+    const id = newId();
+    const hash = await passwordHash(password);
+    const connection = await db().getConnection();
+    try {
+      await connection.beginTransaction();
+      await connection.execute('INSERT INTO users (id, email, password_hash, email_confirmed_at) VALUES (?, ?, ?, NOW())', [id, email, hash]);
+      await connection.execute('INSERT INTO profiles (id, full_name, role) VALUES (?, ?, ?)', [id, fullName, 'operator']);
+      await connection.commit();
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally { connection.release(); }
+    const user = await userWithProfile(id);
+    res.status(201).json({ data: { user, session: { access_token: issueToken(user), user } } });
+  } catch (error) { res.status(500).json({ error: error.message }); }
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const [rows] = await db().execute('SELECT * FROM users WHERE email = ? LIMIT 1', [email]);
+    const userRow = rows[0];
+    if (!userRow || !(await passwordMatches(String(req.body.password || ''), userRow.password_hash))) {
+      return res.status(401).json({ error: 'Email or password is incorrect' });
+    }
+    const user = await userWithProfile(userRow.id);
+    res.json({ data: { user, session: { access_token: issueToken(user), user } } });
+  } catch (error) { res.status(500).json({ error: error.message }); }
+});
+
+app.get('/api/auth/me', requireAuth, (req, res) => res.json({ data: { user: req.user, session: { user: req.user } } }));
+app.post('/api/auth/signout', (_req, res) => res.json({ data: {} }));
+
+app.post('/api/auth/password', requireAuth, async (req, res) => {
+  if (String(req.body.password || '').length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters' });
+  await db().execute('UPDATE users SET password_hash = ? WHERE id = ?', [await passwordHash(req.body.password), req.user.id]);
+  res.json({ data: { user: await userWithProfile(req.user.id) } });
+});
+
+app.post('/api/auth/reset-password', (_req, res) => res.status(501).json({ error: 'Password reset email is not configured for local MySQL yet. A signed-in administrator can reset this password.' }));
+
+app.post('/api/data/:table', async (req, res) => {
+  const table = req.params.table;
+  if (!TABLE_COLUMNS[table]) return res.status(404).json({ error: 'Unknown table' });
+  const user = await (async () => {
+    const header = req.headers.authorization || '';
+    if (!header.startsWith('Bearer ')) return null;
+    try { return await (await import('./auth.mjs')).authUserFromRequest(req); } catch { return null; }
+  })();
+  req.user = user;
+  try {
+    const operation = req.body.operation || 'select';
+    if (operation === 'select') {
+      const count = req.body.head ? await countRows(req, table, req.body) : undefined;
+      const data = req.body.head ? null : await queryRows(req, table, req.body);
+      return res.json({ data, count, error: null });
+    }
+    if (!user) return res.status(401).json({ error: 'Authentication required' });
+    if (operation === 'insert') return res.status(201).json({ data: await insertRows(req, table, req.body), error: null });
+    if (operation === 'update') return res.json({ data: await updateRows(req, table, req.body), error: null });
+    if (operation === 'delete') return res.json({ data: await deleteRows(req, table, req.body), error: null });
+    if (operation === 'upsert') return res.json({ data: await upsertRows(req, table, req.body), error: null });
+    return res.status(400).json({ error: 'Unsupported data operation' });
+  } catch (error) {
+    res.status(error.status || 400).json({ error: error.message, code: error.code });
+  }
+});
+
+const port = Number(process.env.API_PORT || 4000);
+initDatabase()
+  .then(() => app.listen(port, () => console.log(`Shema MySQL API listening on http://localhost:${port}`)))
+  .catch(error => { console.error('Unable to start Shema MySQL API:', error); process.exit(1); });
