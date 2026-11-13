@@ -49,11 +49,13 @@ export default function LoginPage() {
       if (mode === 'login') {
         const { data, error } = await supabase.auth.signInWithPassword({ email, password });
         if (error) throw error;
-        const { data: profile } = await supabase
+        const { data: profile, error: profileError } = await supabase
           .from('profiles')
           .select('role, church_id')
           .eq('id', data.user.id)
           .maybeSingle();
+        if (profileError) throw new Error(`Account profile could not be loaded: ${profileError.message}`);
+        if (!profile) throw new Error('Your account is authenticated, but its Shema profile is missing. Ask the administrator to promote this account again.');
         navigate(profile?.role === 'super_admin' ? '/superadmin' : profile?.church_id ? '/operator' : '/setup', { replace: true });
       } else {
         if (password !== confirmPassword) {

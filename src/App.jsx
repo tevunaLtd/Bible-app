@@ -44,6 +44,11 @@ function ProtectedRoute({ children }) {
 
   if (!session) return <Navigate to="/login" replace />;
 
+  // Platform owners never go through church onboarding.
+  if (profile?.role === 'super_admin' && location.pathname === '/setup') {
+    return <Navigate to="/superadmin" replace />;
+  }
+
   // Local mode has church_id = 'local' — skip setup redirect
   if (!isLocalMode && profile && !profile.church_id && profile.role !== 'super_admin' && location.pathname !== '/setup') {
     return <Navigate to="/setup" replace />;
