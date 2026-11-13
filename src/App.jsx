@@ -18,6 +18,8 @@ import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-route
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 
 import LoginPage        from './pages/LoginPage';
+import ForgotPasswordPage from './pages/ForgotPasswordPage';
+import ResetPasswordPage  from './pages/ResetPasswordPage';
 import SetupPage        from './pages/SetupPage';
 import OperatorPage     from './pages/OperatorPage';
 import AdminPage        from './pages/AdminPage';
@@ -63,6 +65,8 @@ function AppRoutes() {
     <Routes>
       {/* Public */}
       <Route path="/login"             element={<LoginPage />} />
+      <Route path="/forgot-password"  element={<ForgotPasswordPage />} />
+      <Route path="/reset-password"   element={<ResetPasswordPage />} />
       <Route path="/c/:slug"           element={<CongregationPage />} />
       <Route path="/projection/:id"    element={<ProjectionPage />} />
 

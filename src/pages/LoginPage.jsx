@@ -176,6 +176,13 @@ export default function LoginPage() {
               style={{ background: gold, color: '#0d1b2a' }}>
               {loading ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'}
             </button>
+
+            {mode === 'login' && (
+              <button type="button" onClick={() => navigate('/forgot-password')}
+                className="w-full mt-4 text-[#c8b89a] hover:text-[#d4af37] font-sans text-sm transition-colors">
+                Forgot password?
+              </button>
+            )}
           </form>
         )}
 
