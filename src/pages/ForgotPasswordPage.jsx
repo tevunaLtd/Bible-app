@@ -18,7 +18,12 @@ export default function ForgotPasswordPage() {
       redirectTo: `${window.location.origin}/reset-password`,
     });
 
-    if (resetError) setError(resetError.message);
+    if (resetError) {
+      const message = resetError.message?.toLowerCase() || '';
+      setError(message.includes('rate limit') || message.includes('over_email_send_rate_limit')
+        ? 'Supabase has temporarily limited reset emails for this project. Please wait about an hour before trying again, or configure custom SMTP for higher limits.'
+        : resetError.message);
+    }
     else setSent(true);
     setLoading(false);
   }
