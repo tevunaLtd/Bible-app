@@ -200,7 +200,20 @@ async function upsertRows(req, table, body) {
     const [existing] = await db().execute('SELECT id FROM live_sessions WHERE church_id = ? LIMIT 1', [payload.church_id]);
     if (existing[0]) {
       const updateBody = { ...body, filters: [{ column: 'church_id', operator: 'eq', value: payload.church_id }], payload };
-      return updateRows(req, table, updateBody);
+      await updateRows(req, table, updateBody);
+      const rows = await queryRows(req, table, { columns: '*', filters: [{ column: 'church_id', operator: 'eq', value: payload.church_id }], orders: [], limit: 1, offset: 0 });
+      return rows[0] || null;
+    }
+  }
+  if (body.onConflict && body.onConflict !== 'church_id') {
+    const conflictColumn = String(body.onConflict).split(',')[0].trim();
+    if (TABLE_COLUMNS[table].includes(conflictColumn) && payload[conflictColumn] !== undefined) {
+      const [existing] = await db().execute(`SELECT ${publicColumns(table, '*')} FROM \`${table}\` WHERE \`${conflictColumn}\` = ? LIMIT 1`, [payload[conflictColumn]]);
+      if (existing[0]) {
+        await updateRows(req, table, { ...body, filters: [{ column: conflictColumn, operator: 'eq', value: payload[conflictColumn] }], payload });
+        const rows = await queryRows(req, table, { columns: '*', filters: [{ column: conflictColumn, operator: 'eq', value: payload[conflictColumn] }], orders: [], limit: 1, offset: 0 });
+        return rows[0] || null;
+      }
     }
   }
   return insertRows(req, table, { ...body, payload });

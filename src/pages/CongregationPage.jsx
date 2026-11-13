@@ -22,7 +22,8 @@ export default function CongregationPage() {
 
   // Load church by slug, then subscribe to live_sessions
   useEffect(() => {
-    let channel = null;
+    let pollTimer = null;
+    let lastUpdatedAt = null;
 
     async function init() {
       const { data: ch, error: chErr } = await supabase
@@ -34,8 +35,27 @@ export default function CongregationPage() {
       if (chErr || !ch) { setError('Church not found.'); setLoading(false); return; }
       setChurch(ch);
 
-      // maybeSingle() returns null (not an error) when no row exists yet
-      const { data: ls } = await supabase
+      async function refreshLiveSession() {
+        // MySQL mode uses polling; it keeps remote congregation screens live
+        // without requiring a hosted realtime service.
+        const { data: ls } = await supabase
+          .from('live_sessions')
+          .select('*')
+          .eq('church_id', ch.id)
+          .maybeSingle();
+        if (!ls || ls.updated_at === lastUpdatedAt) return;
+        lastUpdatedAt = ls.updated_at;
+        if (ls.is_cleared || !ls.verse_reference) setVerse(null);
+        else setVerse({ text: ls.verse_text, reference: ls.verse_reference, translationName: ls.translation_name, verses: ls.verses ?? [] });
+      }
+
+      await refreshLiveSession();
+      pollTimer = setInterval(refreshLiveSession, 2000);
+      setLoading(false);
+
+      /* Legacy realtime subscription is intentionally replaced by polling. */
+      /* maybeSingle() returns null (not an error) when no row exists yet. */
+      /* const { data: ls } = await supabase
         .from('live_sessions')
         .select('*')
         .eq('church_id', ch.id)
@@ -61,13 +81,13 @@ export default function CongregationPage() {
             setVerse({ text: row.verse_text, reference: row.verse_reference, translationName: row.translation_name, verses: row.verses ?? [] });
           }
         })
-        .subscribe();
+        .subscribe(); */
     }
 
     init();
 
     // Cleanup runs when component unmounts or slug changes
-    return () => { if (channel) supabase.removeChannel(channel); };
+    return () => { if (pollTimer) clearInterval(pollTimer); };
   }, [slug]);
 
   const gold    = church?.primary_color || '#d4af37';

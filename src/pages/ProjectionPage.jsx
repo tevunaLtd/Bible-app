@@ -61,19 +61,31 @@ export default function ProjectionPage() {
   // Supabase realtime — for cloud mode (remote projection screens)
   useEffect(() => {
     let channel = null;
+    let pollTimer = null;
+    let lastUpdatedAt = null;
 
     async function init() {
       const { data: ch } = await supabase
         .from('churches').select('*').eq('id', churchId).maybeSingle();
       setChurch(ch);
 
-      const { data: ls } = await supabase
-        .from('live_sessions').select('*').eq('church_id', churchId).maybeSingle();
-      if (ls && !ls.is_cleared && ls.verse_reference) {
-        show({ type: 'verse', text: ls.verse_text, reference: ls.verse_reference, translationName: ls.translation_name, verses: ls.verses ?? [] });
+      async function refreshLiveSession() {
+        const { data: ls } = await supabase
+          .from('live_sessions').select('*').eq('church_id', churchId).maybeSingle();
+        if (!ls || ls.updated_at === lastUpdatedAt) return;
+        lastUpdatedAt = ls.updated_at;
+        if (ls.is_cleared || !ls.verse_reference) {
+          setVisible(false);
+          setTimeout(() => setContent(null), 500);
+        } else {
+          show({ type: 'verse', text: ls.verse_text, reference: ls.verse_reference, translationName: ls.translation_name, verses: ls.verses ?? [] });
+        }
       }
+      await refreshLiveSession();
+      pollTimer = setInterval(refreshLiveSession, 2000);
 
-      channel = supabase
+      /* Legacy realtime subscription is intentionally replaced by polling. */
+      /* channel = supabase
         .channel(`projection-${churchId}`)
         .on('postgres_changes', {
           event: 'UPDATE', schema: 'public', table: 'live_sessions',
@@ -87,11 +99,14 @@ export default function ProjectionPage() {
             show({ type: 'verse', text: row.verse_text, reference: row.verse_reference, translationName: row.translation_name, verses: row.verses ?? [] });
           }
         })
-        .subscribe();
+        .subscribe(); */
     }
 
     init();
-    return () => { if (channel) supabase.removeChannel(channel); };
+    return () => {
+      if (pollTimer) clearInterval(pollTimer);
+      if (channel) supabase.removeChannel(channel);
+    };
   }, [churchId]);
 
   function show(c) {
