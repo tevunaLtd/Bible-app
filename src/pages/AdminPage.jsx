@@ -177,7 +177,8 @@ export default function AdminPage() {
   const SEL = 'bg-[#0d1b2a] border border-[#243444] text-[#c8b89a] font-sans text-xs rounded-lg px-2 py-1.5 focus:outline-none';
 
   if (loading) return (
-    <div className="min-h-screen bg-[#0d1b2a] flex items-center justify-center">
+    <div className="min-h-screen bg-[#0d1b2a] flex flex-col items-center justify-center gap-3">
+      <ShemaBrand size="md" />
       <span className="text-[#d4af37] font-serif text-xl animate-pulse">Loading…</span>
     </div>
   );

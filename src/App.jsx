@@ -29,6 +29,7 @@ import DashboardPage    from './pages/DashboardPage';
 import SuperAdminPage   from './pages/SuperAdminPage';
 import CongregationPage from './pages/CongregationPage';
 import ProjectionPage   from './pages/ProjectionPage';
+import ShemaBrand       from './components/ShemaBrand';
 
 function ProtectedRoute({ children }) {
   const { session, profile, loading, isLocalMode } = useAuth();
@@ -36,7 +37,8 @@ function ProtectedRoute({ children }) {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#0d1b2a] flex items-center justify-center">
+      <div className="min-h-screen bg-[#0d1b2a] flex flex-col items-center justify-center gap-3">
+        <ShemaBrand size="md" />
         <span className="text-[#d4af37] font-serif text-xl animate-pulse">Loading…</span>
       </div>
     );
@@ -59,7 +61,7 @@ function ProtectedRoute({ children }) {
 
 function SuperAdminRoute({ children }) {
   const { session, profile, loading } = useAuth();
-  if (loading) return <div className="min-h-screen bg-[#0d1b2a] flex items-center justify-center"><span className="text-[#d4af37] font-serif text-xl animate-pulse">Loading…</span></div>;
+  if (loading) return <div className="min-h-screen bg-[#0d1b2a] flex flex-col items-center justify-center gap-3"><ShemaBrand size="md" /><span className="text-[#d4af37] font-serif text-xl animate-pulse">Loading…</span></div>;
   if (!session) return <Navigate to="/login" replace />;
   if (profile?.role !== 'super_admin') return <Navigate to="/dashboard" replace />;
   return children;

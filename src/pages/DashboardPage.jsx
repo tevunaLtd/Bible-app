@@ -65,7 +65,8 @@ export default function DashboardPage() {
   const unavailable = '—';
 
   if (loading) return (
-    <div className="min-h-screen bg-[#0a1520] flex items-center justify-center">
+    <div className="min-h-screen bg-[#0a1520] flex flex-col items-center justify-center gap-3">
+      <ShemaBrand size="md" />
       <span className="text-[#d4af37] font-serif text-xl animate-pulse">Loading dashboard…</span>
     </div>
   );

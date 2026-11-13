@@ -77,7 +77,8 @@ export default function CongregationPage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center" style={{ background: bg }}>
+      <div className="min-h-screen flex flex-col items-center justify-center gap-3" style={{ background: bg }}>
+        <ShemaBrand size="md" />
         <span className="font-serif text-xl animate-pulse" style={{ color: gold }}>Loading…</span>
       </div>
     );

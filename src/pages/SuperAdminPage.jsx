@@ -283,7 +283,7 @@ export default function SuperAdminPage() {
     setSavingSetting(false);
   }
 
-  if (loading) return <div className="min-h-screen bg-[#07111b] flex items-center justify-center"><span className="text-[#d4af37] font-serif text-xl animate-pulse">Loading platform command centre…</span></div>;
+  if (loading) return <div className="min-h-screen bg-[#07111b] flex flex-col items-center justify-center gap-3"><ShemaBrand size="md" /><span className="text-[#d4af37] font-serif text-xl animate-pulse">Loading platform command centre…</span></div>;
 
   const maxGrowth = Math.max(1, ...growth.map(item => item.count));
   const enforcementLabel = !settingsReady ? 'Migration needed' : (settings.subscription_enforcement_enabled ? 'Armed · not enforced' : 'Off');
