@@ -6,6 +6,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
+import ShemaBrand from '../components/ShemaBrand';
 
 function EyeIcon({ visible }) {
   return (
@@ -89,8 +90,7 @@ export default function LoginPage() {
 
         {/* Logo */}
         <div className="text-center mb-8">
-          <div className="text-5xl mb-4 select-none" style={{ color: gold }}>✝</div>
-          <h1 className="text-3xl font-serif text-[#f5ead6] mb-1">Shema</h1>
+          <ShemaBrand size="hero" className="justify-center mb-4" />
           <p className="text-[#6a7a8a] text-sm font-sans">Voice-powered sermon scripture display</p>
         </div>
 

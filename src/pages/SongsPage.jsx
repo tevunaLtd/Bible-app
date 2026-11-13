@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { getSongs, saveSong, deleteSong } from '../lib/songsDb';
+import ShemaBrand from '../components/ShemaBrand';
 
 const INP = 'w-full bg-[#0d1b2a] border border-[#243444] rounded-lg px-3 py-2 text-[#f5ead6] font-sans text-sm placeholder-[#3a4a5a] focus:outline-none focus:border-[#d4af37]';
 
@@ -164,6 +165,8 @@ export default function SongsPage() {
     <div className="min-h-screen bg-[#0a1520] text-[#f5ead6] flex flex-col">
       {/* Header */}
       <header className="border-b border-[#1e3050] px-6 py-3 flex items-center gap-4 bg-[#0d1b2a] shrink-0">
+        <ShemaBrand size="sm" />
+        <span className="text-[#1e3050]">|</span>
         <Link to="/operator" className="text-[#3a4a5a] hover:text-[#8a8a8a] font-sans text-sm transition-colors">← Operator</Link>
         <span className="text-[#1e3050]">|</span>
         <h1 className="font-serif text-xl" style={{ color: gold }}>Songs Library</h1>

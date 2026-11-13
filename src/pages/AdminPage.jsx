@@ -13,6 +13,7 @@ import { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
+import ShemaBrand from '../components/ShemaBrand';
 
 function slugify(s) {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
@@ -185,7 +186,8 @@ export default function AdminPage() {
     <div className="min-h-screen bg-[#0a1520] text-[#f5ead6]">
       {/* Header */}
       <header className="bg-[#0d1b2a] border-b border-[#1e3050] px-6 py-3 flex items-center gap-4">
-        <span className="text-[#d4af37] text-xl select-none">✝</span>
+        <ShemaBrand size="sm" />
+        <span className="h-5 w-px bg-[#243444]" />
         <h1 className="font-serif text-[#f5ead6] text-lg">Admin Dashboard</h1>
         <span className="text-[#5a6a7a] font-sans text-sm">{org?.name}</span>
         <div className="ml-auto flex items-center gap-4">

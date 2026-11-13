@@ -15,6 +15,7 @@ import { useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
 import { DETECT_MODEL, ANTHROPIC_API } from '../lib/constants';
+import ShemaBrand from '../components/ShemaBrand';
 
 function slugify(str) {
   return str.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
@@ -114,7 +115,7 @@ export default function SetupPage() {
     <div className="min-h-screen bg-[#0d1b2a] flex items-center justify-center p-6">
       <div className="w-full max-w-lg">
         <div className="text-center mb-8">
-          <div className="text-4xl mb-3 select-none" style={{ color: '#d4af37' }}>✝</div>
+          <ShemaBrand size="hero" className="justify-center mb-4" />
           <h1 className="text-2xl font-serif text-[#f5ead6] mb-1">Welcome — let's set things up</h1>
           <p className="text-[#5a6a7a] font-sans text-sm">Step {step} of 3</p>
         </div>

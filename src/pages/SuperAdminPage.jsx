@@ -12,6 +12,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
+import ShemaBrand from '../components/ShemaBrand';
 
 const TABS = [
   ['overview', 'Overview'],
@@ -290,9 +291,10 @@ export default function SuperAdminPage() {
   return (
     <div className="min-h-screen bg-[#07111b] text-[#f5ead6]">
       <header className="bg-[#0b1825] border-b border-[#1e3050] px-6 py-3 flex items-center gap-4 sticky top-0 z-20">
-        <span className="text-[#d4af37] text-xl select-none">✝</span>
+        <ShemaBrand size="sm" />
+        <span className="h-5 w-px bg-[#243444]" />
         <div>
-          <p className="font-serif text-[#f5ead6] text-lg">Shema Platform</p>
+          <p className="font-serif text-[#f5ead6] text-lg">Platform</p>
           <p className="text-[#5a6a7a] font-sans text-[10px] uppercase tracking-[0.2em]">Super Administrator</p>
         </div>
         <div className="ml-auto flex items-center gap-4">

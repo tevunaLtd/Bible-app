@@ -10,6 +10,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
+import ShemaBrand from '../components/ShemaBrand';
 
 const CARD_STYLE = 'bg-[#0d1b2a] border border-[#1e3050] rounded-2xl p-5';
 
@@ -72,7 +73,8 @@ export default function DashboardPage() {
   return (
     <div className="min-h-screen bg-[#0a1520] text-[#f5ead6]">
       <header className="bg-[#0d1b2a] border-b border-[#1e3050] px-6 py-3 flex items-center gap-4">
-        <span className="text-[#d4af37] text-xl select-none">✝</span>
+        <ShemaBrand size="sm" />
+        <span className="h-5 w-px bg-[#243444]" />
         <div>
           <h1 className="font-serif text-[#f5ead6] text-lg">Church Dashboard</h1>
           <p className="text-[#5a6a7a] font-sans text-xs">{church?.name || 'Shema'}</p>

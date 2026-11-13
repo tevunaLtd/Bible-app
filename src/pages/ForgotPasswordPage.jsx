@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
+import ShemaBrand from '../components/ShemaBrand';
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState('');
@@ -32,8 +33,7 @@ export default function ForgotPasswordPage() {
     <div className="min-h-screen bg-[#0d1b2a] flex items-center justify-center p-6">
       <div className="w-full max-w-md">
         <div className="text-center mb-8">
-          <div className="text-5xl mb-4 select-none" style={{ color: gold }}>✝</div>
-          <h1 className="text-3xl font-serif text-[#f5ead6] mb-1">Shema</h1>
+          <ShemaBrand size="hero" className="justify-center mb-4" />
           <p className="text-[#6a7a8a] text-sm font-sans">Reset your password</p>
         </div>
 

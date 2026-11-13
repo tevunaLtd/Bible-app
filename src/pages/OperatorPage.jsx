@@ -13,6 +13,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
+import ShemaBrand from '../components/ShemaBrand';
 import {
   fetchVerseContent, loadTranslationList, formatReference,
   buildTranscriptContext, buildPassageContext, exportSessionText,
@@ -657,6 +658,8 @@ export default function OperatorPage() {
 
       {/* ── Header ─────────────────────────────────────────── */}
       <header className="border-b border-[#1e3050] px-4 py-2 flex items-center gap-3 shrink-0" style={{ background: church?.bg_color ? church.bg_color + 'ee' : '#0d1b2a' }}>
+        <ShemaBrand size="sm" />
+        <span className="h-5 w-px bg-[#243444]" />
         {church?.logo_url
           ? <img src={church.logo_url} alt={church.name} className="h-7 w-auto" />
           : <span className="text-xl select-none" style={{ color: church?.primary_color || '#d4af37' }}>✝</span>

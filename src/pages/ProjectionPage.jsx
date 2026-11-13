@@ -216,6 +216,11 @@ export default function ProjectionPage() {
       </div>
 
       {/* Watermark */}
+      <div className="fixed bottom-5 left-7 flex items-center gap-1.5 font-serif"
+           style={{ fontSize: '0.7rem', color: gold, opacity: 0.7 }}>
+        <span aria-hidden="true">✝</span>
+        <span>Shema</span>
+      </div>
       <div className="fixed bottom-5 right-7 font-sans uppercase tracking-widest"
            style={{ fontSize: '0.55rem', color: '#16222e' }}>
         {church?.name || 'Bible Display'}

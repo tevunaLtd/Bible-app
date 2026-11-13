@@ -11,6 +11,7 @@
 import { useState, useEffect } from 'react';
 import { useParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
+import ShemaBrand from '../components/ShemaBrand';
 
 export default function CongregationPage() {
   const { slug } = useParams();
@@ -96,6 +97,8 @@ export default function CongregationPage() {
     <div className="min-h-screen flex flex-col" style={{ background: bg, color: textCol }}>
       {/* Church header */}
       <header className="px-6 py-4 flex items-center gap-3 border-b" style={{ borderColor: '#1e3050' }}>
+        <ShemaBrand size="sm" />
+        <span className="h-6 w-px bg-[#243444]" />
         {church.logo_url
           ? <img src={church.logo_url} alt={church.name} className="h-8 w-auto" />
           : <span className="text-2xl select-none" style={{ color: gold }}>✝</span>
@@ -144,7 +147,7 @@ export default function CongregationPage() {
       </main>
 
       <footer className="text-center py-3 font-sans text-xs" style={{ color: '#2a3a4a' }}>
-        Bible Display
+        ✝ Shema · {church.name}
       </footer>
     </div>
   );
