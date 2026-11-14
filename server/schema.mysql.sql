@@ -60,25 +60,30 @@ CREATE TABLE IF NOT EXISTS profiles (
 
 CREATE TABLE IF NOT EXISTS live_sessions (
   id CHAR(36) PRIMARY KEY,
-  church_id CHAR(36) NOT NULL UNIQUE,
+  church_id CHAR(36) NOT NULL,
+  branch_id CHAR(36) NULL,
   verse_text LONGTEXT NULL,
   verse_reference VARCHAR(255) NULL,
   translation_name VARCHAR(128) NULL,
   verses JSON NULL,
   is_cleared TINYINT(1) NOT NULL DEFAULT 0,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  CONSTRAINT fk_live_church FOREIGN KEY (church_id) REFERENCES churches(id) ON DELETE CASCADE
+  CONSTRAINT fk_live_church FOREIGN KEY (church_id) REFERENCES churches(id) ON DELETE CASCADE,
+  CONSTRAINT fk_live_branch FOREIGN KEY (branch_id) REFERENCES church_branches(id) ON DELETE SET NULL,
+  UNIQUE KEY uq_live_session_scope (church_id, branch_id)
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS sermons (
   id CHAR(36) PRIMARY KEY,
   church_id CHAR(36) NOT NULL,
+  branch_id CHAR(36) NULL,
   title VARCHAR(255) NOT NULL DEFAULT 'Untitled Sermon',
   preacher VARCHAR(255) NULL,
   sermon_date DATE NOT NULL,
   notes LONGTEXT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_sermon_church FOREIGN KEY (church_id) REFERENCES churches(id) ON DELETE CASCADE,
+  CONSTRAINT fk_sermon_branch FOREIGN KEY (branch_id) REFERENCES church_branches(id) ON DELETE SET NULL,
   INDEX idx_sermons_church_date (church_id, sermon_date, created_at)
 ) ENGINE=InnoDB;
 

@@ -13,7 +13,7 @@ import { exportSessionText } from '../lib/bibleApi';
 import ShemaBrand from '../components/ShemaBrand';
 
 export default function ArchivePage() {
-  const { profile, church, signOut } = useAuth();
+  const { profile, church, branch, signOut } = useAuth();
   const [sermons,  setSermons]  = useState([]);
   const [selected, setSelected] = useState(null);
   const [verses,   setVerses]   = useState([]);
@@ -21,14 +21,15 @@ export default function ArchivePage() {
 
   useEffect(() => {
     if (!church) return;
-    supabase
+    let sermonQuery = supabase
       .from('sermons')
       .select('*, sermon_verses(count)')
       .eq('church_id', church.id)
       .order('sermon_date', { ascending: false })
-      .order('created_at', { ascending: false })
-      .then(({ data }) => { setSermons(data || []); setLoading(false); });
-  }, [church]);
+      .order('created_at', { ascending: false });
+    if (branch?.id) sermonQuery = sermonQuery.eq('branch_id', branch.id);
+    sermonQuery.then(({ data }) => { setSermons(data || []); setLoading(false); });
+  }, [church, branch]);
 
   async function selectSermon(sermon) {
     setSelected(sermon);

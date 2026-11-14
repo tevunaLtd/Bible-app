@@ -9,12 +9,14 @@
  */
 
 import { useState, useEffect } from 'react';
-import { useParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import ShemaBrand from '../components/ShemaBrand';
 
 export default function CongregationPage() {
   const { slug } = useParams();
+  const [searchParams] = useSearchParams();
+  const branchId = searchParams.get('branch');
   const [church,  setChurch]  = useState(null);
   const [verse,   setVerse]   = useState(null);
   const [loading, setLoading] = useState(true);
@@ -38,11 +40,13 @@ export default function CongregationPage() {
       async function refreshLiveSession() {
         // MySQL mode uses polling; it keeps remote congregation screens live
         // without requiring a hosted realtime service.
-        const { data: ls } = await supabase
+        let liveQuery = supabase
           .from('live_sessions')
           .select('*')
           .eq('church_id', ch.id)
           .maybeSingle();
+        if (branchId) liveQuery = liveQuery.eq('branch_id', branchId);
+        const { data: ls } = await liveQuery;
         if (!ls || ls.updated_at === lastUpdatedAt) return;
         lastUpdatedAt = ls.updated_at;
         if (ls.is_cleared || !ls.verse_reference) setVerse(null);
@@ -88,7 +92,7 @@ export default function CongregationPage() {
 
     // Cleanup runs when component unmounts or slug changes
     return () => { if (pollTimer) clearInterval(pollTimer); };
-  }, [slug]);
+  }, [slug, branchId]);
 
   const gold    = church?.primary_color || '#d4af37';
   const bg      = church?.bg_color      || '#0d1b2a';

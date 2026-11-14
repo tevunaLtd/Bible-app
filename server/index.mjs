@@ -16,8 +16,8 @@ const TABLE_COLUMNS = {
   organizations: ['id', 'name', 'slug', 'logo_url', 'platform_status', 'suspended_at', 'suspended_by', 'created_at'],
   churches: ['id', 'org_id', 'name', 'slug', 'logo_url', 'primary_color', 'bg_color', 'text_color', 'default_translation', 'anthropic_key', 'apibible_key', 'platform_status', 'suspended_at', 'suspended_by', 'created_at'],
   profiles: ['id', 'org_id', 'church_id', 'role', 'full_name', 'created_at'],
-  live_sessions: ['id', 'church_id', 'verse_text', 'verse_reference', 'translation_name', 'verses', 'is_cleared', 'updated_at'],
-  sermons: ['id', 'church_id', 'title', 'preacher', 'sermon_date', 'notes', 'created_at'],
+  live_sessions: ['id', 'church_id', 'branch_id', 'verse_text', 'verse_reference', 'translation_name', 'verses', 'is_cleared', 'updated_at'],
+  sermons: ['id', 'church_id', 'branch_id', 'title', 'preacher', 'sermon_date', 'notes', 'created_at'],
   sermon_verses: ['id', 'sermon_id', 'reference', 'book', 'chapter', 'verse_start', 'verse_end', 'verse_text', 'verses', 'translation_name', 'displayed_at'],
   church_branches: ['id', 'church_id', 'name', 'code', 'address', 'phone', 'is_active', 'created_at'],
   church_memberships: ['id', 'church_id', 'user_id', 'branch_id', 'membership_role', 'status', 'joined_at'],
@@ -152,10 +152,14 @@ function scopeFor(table, user, method) {
     return { sql: table === 'churches' ? '`org_id` = ?' : '`church_id` IN (SELECT id FROM churches WHERE org_id = ?)', params: [user.org_id] };
   }
   if (table === 'live_sessions' || table === 'sermons') return user.church_id
-    ? { sql: '`church_id` = ?', params: [user.church_id] }
+    ? (user.branch_ids?.length && !['org_admin', 'church_admin'].includes(user.role)
+      ? { sql: '`church_id` = ? AND `branch_id` IN (' + user.branch_ids.map(() => '?').join(', ') + ')', params: [user.church_id, ...user.branch_ids] }
+      : { sql: '`church_id` = ?', params: [user.church_id] })
     : { sql: '1=0', params: [] };
   if (table === 'sermon_verses') return user.church_id
-    ? { sql: 'EXISTS (SELECT 1 FROM sermons scoped_sermon WHERE scoped_sermon.id = sermon_verses.sermon_id AND scoped_sermon.church_id = ?)', params: [user.church_id] }
+    ? (user.branch_ids?.length && !['org_admin', 'church_admin'].includes(user.role)
+      ? { sql: 'EXISTS (SELECT 1 FROM sermons scoped_sermon WHERE scoped_sermon.id = sermon_verses.sermon_id AND scoped_sermon.church_id = ? AND scoped_sermon.branch_id IN (' + user.branch_ids.map(() => '?').join(', ') + '))', params: [user.church_id, ...user.branch_ids] }
+      : { sql: 'EXISTS (SELECT 1 FROM sermons scoped_sermon WHERE scoped_sermon.id = sermon_verses.sermon_id AND scoped_sermon.church_id = ?)', params: [user.church_id] })
     : { sql: '1=0', params: [] };
   if (['permissions', 'role_permissions', 'user_permissions', 'subscription_plans', 'subscription_events'].includes(table)) {
     if (table === 'subscription_plans') return { sql: '1=1', params: [] };
@@ -258,11 +262,14 @@ async function upsertRows(req, table, body) {
   const payload = { ...(body.payload || {}) };
   if (!payload.id && TABLE_COLUMNS[table].includes('id')) payload.id = newId();
   if (table === 'live_sessions') {
-    const [existing] = await db().execute('SELECT id FROM live_sessions WHERE church_id = ? LIMIT 1', [payload.church_id]);
+    const [existing] = await db().execute(
+      'SELECT id FROM live_sessions WHERE church_id = ? AND ((branch_id IS NULL AND ? IS NULL) OR branch_id = ?) LIMIT 1',
+      [payload.church_id, payload.branch_id ?? null, payload.branch_id ?? null],
+    );
     if (existing[0]) {
-      const updateBody = { ...body, filters: [{ column: 'church_id', operator: 'eq', value: payload.church_id }], payload };
+      const updateBody = { ...body, filters: [{ column: 'id', operator: 'eq', value: existing[0].id }], payload };
       await updateRows(req, table, updateBody);
-      const rows = await queryRows(req, table, { columns: '*', filters: [{ column: 'church_id', operator: 'eq', value: payload.church_id }], orders: [], limit: 1, offset: 0 });
+      const rows = await queryRows(req, table, { columns: '*', filters: [{ column: 'id', operator: 'eq', value: existing[0].id }], orders: [], limit: 1, offset: 0 });
       return rows[0] || null;
     }
   }

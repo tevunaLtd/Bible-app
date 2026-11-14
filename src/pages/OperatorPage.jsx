@@ -32,7 +32,7 @@ import ProjectionPreview     from '../components/ProjectionPreview';
 import SchedulePanel         from '../components/SchedulePanel';
 
 export default function OperatorPage() {
-  const { profile, church, signOut, isLocalMode } = useAuth();
+  const { profile, church, branch, signOut, isLocalMode } = useAuth();
 
   // ── Verse state ───────────────────────────────────────────
   const [currentVerse,   setCurrentVerse]   = useState(null);
@@ -98,8 +98,9 @@ export default function OperatorPage() {
     };
   }, []);
 
-  const congUrl      = church ? `${window.location.origin}/c/${church.slug}` : '';
-  const projUrl      = church ? `${window.location.origin}/projection/${church.id}?fontSize=${projFontSize}` : '';
+  const branchQuery  = branch?.id ? `?branch=${encodeURIComponent(branch.id)}` : '';
+  const congUrl      = church ? `${window.location.origin}/c/${church.slug}${branchQuery}` : '';
+  const projUrl      = church ? `${window.location.origin}/projection/${church.id}?fontSize=${projFontSize}${branch?.id ? `&branch=${encodeURIComponent(branch.id)}` : ''}` : '';
   const colors       = { primary: church?.primary_color, bg: church?.bg_color, text: church?.text_color };
   const anthropicKey = church?.anthropic_key || localStorage.getItem('bible_app_anthropic_key') || '';
 
@@ -128,7 +129,7 @@ export default function OperatorPage() {
     if (!church?.anthropic_key && !localStorage.getItem('bible_app_anthropic_key')) {
       setShowSettings(true);
     }
-  }, [church]);
+  }, [church, branch, isLocalMode]);
 
   // ── Load translations + create/load sermon on mount ──────
   useEffect(() => {
@@ -151,14 +152,15 @@ export default function OperatorPage() {
 
     // Create a sermon for today (or find existing one from today)
     const today = new Date().toISOString().split('T')[0];
-    supabase
+    let sermonQuery = supabase
       .from('sermons')
       .select('*')
       .eq('church_id', church.id)
       .eq('sermon_date', today)
       .order('created_at', { ascending: false })
-      .limit(1)
-      .then(async ({ data }) => {
+      .limit(1);
+    if (branch?.id) sermonQuery = sermonQuery.eq('branch_id', branch.id);
+    sermonQuery.then(async ({ data }) => {
         if (data?.length) {
           setSermon(data[0]);
           setSermonTitle(data[0].title);
@@ -166,14 +168,14 @@ export default function OperatorPage() {
           const title = `Sermon — ${new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}`;
           const { data: newSermon } = await supabase
             .from('sermons')
-            .insert({ church_id: church.id, title })
+            .insert({ church_id: church.id, branch_id: branch?.id || null, title })
             .select()
             .single();
           setSermon(newSermon);
           setSermonTitle(newSermon?.title ?? title);
         }
       });
-  }, [church]);
+  }, [church, branch, isLocalMode]);
 
   // ── Persist sermon title change (debounced) ───────────────
   const titleTimerRef = useRef(null);
@@ -194,13 +196,14 @@ export default function OperatorPage() {
     // live_sessions: upsert (the row is created once in SetupPage)
     await supabase.from('live_sessions').upsert({
       church_id:       church.id,
+      branch_id:       branch?.id || null,
       verse_text:      verse.text,
       verse_reference: verse.reference,
       translation_name: verse.translationName,
       verses:          verse.verses ?? [],
       is_cleared:      false,
       updated_at:      new Date().toISOString(),
-    }, { onConflict: 'church_id' });
+    }, { onConflict: 'church_id,branch_id' });
 
     // sermon_verses: append
     if (sermon?.id) {
@@ -216,7 +219,7 @@ export default function OperatorPage() {
         translation_name: verse.translationName,
       });
     }
-  }, [church, sermon]);
+  }, [church, branch, sermon, isLocalMode]);
 
   // ── Toast notification ────────────────────────────────────
   function showToast(msg) {
@@ -442,8 +445,8 @@ export default function OperatorPage() {
     broadcastRef.current?.postMessage({ type: 'clear' });
     if (church && !isLocalMode) {
       await supabase.from('live_sessions').upsert(
-        { church_id: church.id, is_cleared: true, updated_at: new Date().toISOString() },
-        { onConflict: 'church_id' }
+        { church_id: church.id, branch_id: branch?.id || null, is_cleared: true, updated_at: new Date().toISOString() },
+        { onConflict: 'church_id,branch_id' }
       );
     }
   }

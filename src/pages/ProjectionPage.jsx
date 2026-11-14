@@ -33,6 +33,7 @@ const REF_CLAMP = [
 export default function ProjectionPage() {
   const { id: churchId } = useParams();
   const [params]         = useSearchParams();
+  const branchId         = params.get('branch');
   const fsSetting = Math.min(5, Math.max(1, parseInt(params.get('fontSize') || '3', 10)));
 
   const [church,  setChurch]  = useState(null);
@@ -70,8 +71,10 @@ export default function ProjectionPage() {
       setChurch(ch);
 
       async function refreshLiveSession() {
-        const { data: ls } = await supabase
-          .from('live_sessions').select('*').eq('church_id', churchId).maybeSingle();
+        let liveQuery = supabase
+          .from('live_sessions').select('*').eq('church_id', churchId);
+        if (branchId) liveQuery = liveQuery.eq('branch_id', branchId);
+        const { data: ls } = await liveQuery.maybeSingle();
         if (!ls || ls.updated_at === lastUpdatedAt) return;
         lastUpdatedAt = ls.updated_at;
         if (ls.is_cleared || !ls.verse_reference) {
@@ -107,7 +110,7 @@ export default function ProjectionPage() {
       if (pollTimer) clearInterval(pollTimer);
       if (channel) supabase.removeChannel(channel);
     };
-  }, [churchId]);
+  }, [churchId, branchId]);
 
   function show(c) {
     setVisible(false);

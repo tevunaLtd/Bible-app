@@ -40,9 +40,10 @@ export function AuthProvider({ children }) {
   const [session, setSession] = useState(isLocalMode ? LOCAL_SESSION : null);
   const [profile, setProfile] = useState(isLocalMode ? LOCAL_PROFILE : null);
   const [church,  setChurch]  = useState(isLocalMode ? localChurch() : null);
+  const [branch,  setBranch]  = useState(null);
   const [loading, setLoading] = useState(!isLocalMode);
 
-  async function loadProfile(userId) {
+  async function loadProfile(userId, sessionOverride = session) {
     const { data } = await supabase
       .from('profiles').select('*').eq('id', userId).maybeSingle();
     setProfile(data ?? null);
@@ -51,8 +52,14 @@ export function AuthProvider({ children }) {
       const { data: ch } = await supabase
         .from('churches').select('*').eq('id', data.church_id).maybeSingle();
       setChurch(ch ?? null);
+      const branchId = sessionOverride?.user?.branch_ids?.[0];
+      if (branchId) {
+        const { data: br } = await supabase.from('church_branches').select('*').eq('id', branchId).maybeSingle();
+        setBranch(br ?? null);
+      } else setBranch(null);
     } else {
       setChurch(null);
+      setBranch(null);
     }
   }
 
@@ -61,14 +68,14 @@ export function AuthProvider({ children }) {
 
     supabase.auth.getSession().then(({ data: { session } }) => {
       setSession(session);
-      if (session) loadProfile(session.user.id).finally(() => setLoading(false));
+      if (session) loadProfile(session.user.id, session).finally(() => setLoading(false));
       else setLoading(false);
     });
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       setSession(session);
-      if (session) loadProfile(session.user.id);
-      else { setProfile(null); setChurch(null); }
+      if (session) loadProfile(session.user.id, session);
+      else { setProfile(null); setChurch(null); setBranch(null); }
     });
 
     return () => subscription.unsubscribe();
@@ -89,7 +96,7 @@ export function AuthProvider({ children }) {
   }
 
   return (
-    <AuthContext.Provider value={{ session, profile, church, loading, signOut, refreshProfile, isLocalMode }}>
+    <AuthContext.Provider value={{ session, profile, church, branch, loading, signOut, refreshProfile, isLocalMode }}>
       {children}
     </AuthContext.Provider>
   );

@@ -46,6 +46,48 @@ export async function initDatabase() {
          ADD CONSTRAINT fk_membership_branch FOREIGN KEY (branch_id) REFERENCES church_branches(id) ON DELETE SET NULL`,
     );
   }
+  for (const [table, constraint, definition] of [
+    ['live_sessions', 'branch_id', 'ADD COLUMN branch_id CHAR(36) NULL, ADD CONSTRAINT fk_live_branch FOREIGN KEY (branch_id) REFERENCES church_branches(id) ON DELETE SET NULL'],
+    ['sermons', 'branch_id', 'ADD COLUMN branch_id CHAR(36) NULL, ADD CONSTRAINT fk_sermon_branch FOREIGN KEY (branch_id) REFERENCES church_branches(id) ON DELETE SET NULL'],
+  ]) {
+    const [columnRows] = await pool.execute(
+      `SELECT COUNT(*) AS count FROM information_schema.columns WHERE table_schema = ? AND table_name = ? AND column_name = ?`,
+      [config.database, table, constraint],
+    );
+    if (!Number(columnRows[0]?.count)) await pool.query(`ALTER TABLE ${table} ${definition}`);
+  }
+  const [liveUniqueRows] = await pool.execute(
+    `SELECT DISTINCT index_name FROM information_schema.statistics
+      WHERE table_schema = ? AND table_name = 'live_sessions' AND non_unique = 0
+        AND column_name = 'church_id' AND index_name <> 'PRIMARY'`,
+    [config.database],
+  );
+  const legacyLiveIndexes = liveUniqueRows.filter(row => row.index_name !== 'uq_live_session_scope');
+  if (legacyLiveIndexes.length) {
+    const [liveForeignKeys] = await pool.execute(
+      `SELECT constraint_name FROM information_schema.table_constraints
+        WHERE table_schema = ? AND table_name = 'live_sessions'
+          AND constraint_type = 'FOREIGN KEY' AND constraint_name = 'fk_live_church'`,
+      [config.database],
+    );
+    if (liveForeignKeys.length) await pool.query('ALTER TABLE live_sessions DROP FOREIGN KEY fk_live_church');
+  }
+  for (const row of liveUniqueRows) {
+    if (row.index_name !== 'uq_live_session_scope') await pool.query(`ALTER TABLE live_sessions DROP INDEX \`${row.index_name}\``);
+  }
+  const [scopedIndexRows] = await pool.execute(
+    `SELECT COUNT(*) AS count FROM information_schema.statistics
+      WHERE table_schema = ? AND table_name = 'live_sessions' AND index_name = 'uq_live_session_scope'`,
+    [config.database],
+  );
+  if (!Number(scopedIndexRows[0]?.count)) await pool.query('ALTER TABLE live_sessions ADD UNIQUE KEY uq_live_session_scope (church_id, branch_id)');
+  const [liveForeignKeysAfter] = await pool.execute(
+    `SELECT COUNT(*) AS count FROM information_schema.table_constraints
+      WHERE table_schema = ? AND table_name = 'live_sessions'
+        AND constraint_type = 'FOREIGN KEY' AND constraint_name = 'fk_live_church'`,
+    [config.database],
+  );
+  if (!Number(liveForeignKeysAfter[0]?.count)) await pool.query('ALTER TABLE live_sessions ADD CONSTRAINT fk_live_church FOREIGN KEY (church_id) REFERENCES churches(id) ON DELETE CASCADE');
   const defaults = {
     super_admin: ['platform.view', 'platform.manage_users', 'platform.manage_roles', 'organizations.manage', 'churches.manage', 'bible.operator', 'sermons.manage', 'archive.view', 'subscriptions.manage', 'platform.settings'],
     org_admin: ['organizations.manage', 'churches.manage', 'bible.operator', 'sermons.manage', 'archive.view'],
