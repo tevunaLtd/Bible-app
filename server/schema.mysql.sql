@@ -115,12 +115,14 @@ CREATE TABLE IF NOT EXISTS church_memberships (
   id CHAR(36) PRIMARY KEY,
   church_id CHAR(36) NOT NULL,
   user_id CHAR(36) NOT NULL,
+  branch_id CHAR(36) NULL,
   membership_role VARCHAR(64) NOT NULL DEFAULT 'member',
   status VARCHAR(32) NOT NULL DEFAULT 'active',
   joined_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uq_membership (church_id, user_id),
   CONSTRAINT fk_membership_church FOREIGN KEY (church_id) REFERENCES churches(id) ON DELETE CASCADE,
-  CONSTRAINT fk_membership_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  CONSTRAINT fk_membership_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_membership_branch FOREIGN KEY (branch_id) REFERENCES church_branches(id) ON DELETE SET NULL
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS permissions (
@@ -246,7 +248,9 @@ INSERT IGNORE INTO permissions (id, code, description) VALUES
   (UUID(), 'sermons.manage', 'Create and manage sermon sessions'),
   (UUID(), 'archive.view', 'View and export sermon archive'),
   (UUID(), 'subscriptions.manage', 'View subscription plans and tenant billing'),
-  (UUID(), 'platform.settings', 'Manage platform settings');
+  (UUID(), 'platform.settings', 'Manage platform settings'),
+  (UUID(), 'branches.manage', 'Manage assigned church branches'),
+  (UUID(), 'branch.members.manage', 'Assign users within a branch');
 
 INSERT IGNORE INTO subscription_plans (id, code, name, description, price_minor, currency, billing_interval)
 VALUES

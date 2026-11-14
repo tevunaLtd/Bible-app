@@ -5,7 +5,7 @@ import { supabase } from '../lib/supabase';
 import ShemaBrand from '../components/ShemaBrand';
 
 const ROLES = [
-  'super_admin', 'org_admin', 'church_admin', 'operator', 'pastor',
+  'super_admin', 'org_admin', 'church_admin', 'branch_admin', 'operator', 'pastor',
   'sermon_editor', 'finance_admin', 'event_manager', 'media_manager', 'church_member',
 ];
 
@@ -29,14 +29,18 @@ export default function AccessControlPage() {
   const [profiles, setProfiles] = useState([]);
   const [organizations, setOrganizations] = useState([]);
   const [churches, setChurches] = useState([]);
+  const [branches, setBranches] = useState([]);
   const [permissions, setPermissions] = useState([]);
   const [rolePermissions, setRolePermissions] = useState([]);
   const [userPermissions, setUserPermissions] = useState([]);
+  const [memberships, setMemberships] = useState([]);
   const [selectedRole, setSelectedRole] = useState('org_admin');
   const [selectedUserId, setSelectedUserId] = useState('');
   const [roleDraft, setRoleDraft] = useState(new Set());
   const [userDraft, setUserDraft] = useState(new Set());
-  const [form, setForm] = useState({ full_name: '', email: '', password: '', confirm: '', role: 'org_admin', org_id: '', church_id: '' });
+  const [form, setForm] = useState({ full_name: '', email: '', password: '', confirm: '', role: 'org_admin', org_id: '', church_id: '', branch_id: '' });
+  const [branchRole, setBranchRole] = useState('member');
+  const [branchChoice, setBranchChoice] = useState('');
 
   function showNotice(type, message) {
     setNotice({ type, message });
@@ -50,17 +54,21 @@ export default function AccessControlPage() {
       read('profiles', q => q.order('created_at', { ascending: false })),
       read('organizations', q => q.order('name')), 
       read('churches', q => q.order('name')),
+      read('church_branches', q => q.order('name')),
       read('permissions', q => q.order('code')),
       read('role_permissions'),
       read('user_permissions'),
+      read('church_memberships'),
     ]);
     setUsers(results[0].data || []);
     setProfiles(results[1].data || []);
     setOrganizations(results[2].data || []);
     setChurches(results[3].data || []);
-    setPermissions(results[4].data || []);
-    setRolePermissions(results[5].data || []);
-    setUserPermissions(results[6].data || []);
+    setBranches(results[4].data || []);
+    setPermissions(results[5].data || []);
+    setRolePermissions(results[6].data || []);
+    setUserPermissions(results[7].data || []);
+    setMemberships(results[8].data || []);
     const firstUser = results[0].data?.[0]?.id || '';
     setSelectedUserId(current => current || firstUser);
     setLoading(false);
@@ -72,11 +80,19 @@ export default function AccessControlPage() {
   const userRows = useMemo(() => users.map(user => ({ ...user, ...profileById.get(user.id) })), [users, profileById]);
   const selectedUser = userRows.find(item => item.id === selectedUserId) || null;
   const selectedOrgChurches = churches.filter(church => !form.org_id || church.org_id === form.org_id);
+  const selectedChurchBranches = branches.filter(branch => branch.church_id === form.church_id);
+  const selectedUserBranches = branches.filter(branch => !selectedUser?.church_id || branch.church_id === selectedUser.church_id);
   const selectedRolePermissionIds = useMemo(() => new Set(rolePermissions.filter(item => item.role_name === selectedRole).map(item => item.permission_id)), [rolePermissions, selectedRole]);
   const selectedUserPermissionIds = useMemo(() => new Set(userPermissions.filter(item => item.user_id === selectedUserId && item.effect === 'allow').map(item => item.permission_id)), [userPermissions, selectedUserId]);
 
   useEffect(() => setRoleDraft(new Set(selectedRolePermissionIds)), [selectedRolePermissionIds]);
   useEffect(() => setUserDraft(new Set(selectedUserPermissionIds)), [selectedUserPermissionIds]);
+
+  useEffect(() => {
+    const current = memberships.find(item => item.user_id === selectedUserId);
+    setBranchChoice(current?.branch_id || '');
+    setBranchRole(current?.membership_role || 'member');
+  }, [memberships, selectedUserId]);
 
   async function createUser(event) {
     event.preventDefault();
@@ -89,11 +105,12 @@ export default function AccessControlPage() {
       role: form.role,
       org_id: form.org_id || null,
       church_id: form.church_id || null,
+      branch_id: form.branch_id || null,
     });
     if (result.error) showNotice('error', result.error.message);
     else {
       showNotice('success', `${form.email} was created as ${label(form.role)}.`);
-      setForm({ full_name: '', email: '', password: '', confirm: '', role: 'org_admin', org_id: '', church_id: '' });
+      setForm({ full_name: '', email: '', password: '', confirm: '', role: 'org_admin', org_id: '', church_id: '', branch_id: '' });
       await load();
     }
     setSaving(false);
@@ -140,6 +157,21 @@ export default function AccessControlPage() {
     setSaving(false);
   }
 
+  async function saveBranchAssignment() {
+    if (!selectedUserId) return;
+    setSaving(true);
+    const removed = await supabase.from('church_memberships').delete().eq('user_id', selectedUserId);
+    if (removed.error) { showNotice('error', removed.error.message); setSaving(false); return; }
+    if (branchChoice) {
+      const branch = branches.find(item => item.id === branchChoice);
+      const inserted = await supabase.from('church_memberships').insert({ id: crypto.randomUUID(), church_id: branch.church_id, user_id: selectedUserId, branch_id: branch.id, membership_role: branchRole, status: 'active' });
+      if (inserted.error) { showNotice('error', inserted.error.message); setSaving(false); return; }
+    }
+    showNotice('success', branchChoice ? 'Branch assignment saved.' : 'Branch assignment removed.');
+    await load();
+    setSaving(false);
+  }
+
   if (loading) return <div className="min-h-screen bg-[#07111b] flex flex-col items-center justify-center gap-3"><ShemaBrand size="md" /><span className="text-[#d4af37] font-serif text-xl animate-pulse">Loading access control…</span></div>;
 
   return (
@@ -164,15 +196,21 @@ export default function AccessControlPage() {
             <input className={INPUT} type="password" placeholder="Temporary password" value={form.password} onChange={event => setForm({ ...form, password: event.target.value })} minLength={8} required />
             <input className={INPUT} type="password" placeholder="Confirm password" value={form.confirm} onChange={event => setForm({ ...form, confirm: event.target.value })} minLength={8} required />
             <select className={INPUT} value={form.role} onChange={event => setForm({ ...form, role: event.target.value })}>{ROLES.map(role => <option key={role} value={role}>{label(role)}</option>)}</select>
-            <select className={INPUT} value={form.org_id} onChange={event => setForm({ ...form, org_id: event.target.value, church_id: '' })}><option value="">No organization</option>{organizations.map(org => <option key={org.id} value={org.id}>{org.name}</option>)}</select>
-            <select className={INPUT} value={form.church_id} onChange={event => setForm({ ...form, church_id: event.target.value })}><option value="">No church</option>{selectedOrgChurches.map(church => <option key={church.id} value={church.id}>{church.name}</option>)}</select>
+            <select className={INPUT} value={form.org_id} onChange={event => setForm({ ...form, org_id: event.target.value, church_id: '', branch_id: '' })}><option value="">No organization</option>{organizations.map(org => <option key={org.id} value={org.id}>{org.name}</option>)}</select>
+            <select className={INPUT} value={form.church_id} onChange={event => setForm({ ...form, church_id: event.target.value, branch_id: '' })}><option value="">No church</option>{selectedOrgChurches.map(church => <option key={church.id} value={church.id}>{church.name}</option>)}</select>
+            <select className={INPUT} value={form.branch_id} onChange={event => setForm({ ...form, branch_id: event.target.value })} disabled={!form.church_id}><option value="">No branch assignment</option>{selectedChurchBranches.map(branch => <option key={branch.id} value={branch.id}>{branch.name}</option>)}</select>
             <button disabled={saving} className="bg-[#d4af37] text-[#07111b] rounded-lg px-5 py-2 font-sans font-semibold text-sm disabled:opacity-50">{saving ? 'Creating…' : 'Create user'}</button>
           </form>
         </section>
 
         <section className={`${CARD} overflow-hidden`}>
           <div className="p-6 border-b border-[#1e3050] flex items-center justify-between gap-4"><div><p className="text-[#d4af37] font-sans text-[10px] uppercase tracking-wider">Identity directory</p><h2 className="font-serif text-2xl mt-1">Users and base roles</h2></div><span className="text-[#5a6a7a] font-sans text-xs">{userRows.length} account{userRows.length === 1 ? '' : 's'}</span></div>
-          <div className="overflow-x-auto"><table className="w-full text-left"><thead className="bg-[#0b1825] text-[#718397] font-sans text-[10px] uppercase tracking-wider"><tr><th className="px-5 py-3">User</th><th className="px-5 py-3">Scope</th><th className="px-5 py-3">Role</th><th className="px-5 py-3">Direct permissions</th></tr></thead><tbody>{userRows.map(user => <tr key={user.id} className={`border-t border-[#15283a] hover:bg-[#102133] ${selectedUserId === user.id ? 'bg-[#11283b]' : ''}`}><td className="px-5 py-4"><p className="text-[#f5ead6] font-sans text-sm">{user.full_name || 'Unnamed user'}</p><p className="text-[#8191a2] font-sans text-xs">{user.email}</p></td><td className="px-5 py-4 text-[#c8b89a] font-sans text-xs">{organizations.find(org => org.id === user.org_id)?.name || 'Platform'}{user.church_id ? ` · ${churches.find(church => church.id === user.church_id)?.name || 'Church'}` : ''}</td><td className="px-5 py-4"><select value={user.role || 'operator'} onChange={event => changeRole(user, event.target.value)} className="bg-[#09131e] border border-[#243444] text-[#c8b89a] rounded-lg px-2 py-1.5 text-xs font-sans">{ROLES.map(role => <option key={role} value={role}>{label(role)}</option>)}</select></td><td className="px-5 py-4"><button onClick={() => setSelectedUserId(user.id)} className={`text-xs font-sans ${selectedUserId === user.id ? 'text-[#d4af37]' : 'text-[#8191a2] hover:text-[#f5ead6]'}`}>{selectedUserId === user.id ? 'Editing below' : 'Manage overrides →'}</button></td></tr>)}</tbody></table></div>
+          <div className="overflow-x-auto"><table className="w-full text-left"><thead className="bg-[#0b1825] text-[#718397] font-sans text-[10px] uppercase tracking-wider"><tr><th className="px-5 py-3">User</th><th className="px-5 py-3">Scope</th><th className="px-5 py-3">Role</th><th className="px-5 py-3">Direct permissions</th></tr></thead><tbody>{userRows.map(user => { const membership = memberships.find(item => item.user_id === user.id); const branch = branches.find(item => item.id === membership?.branch_id); return <tr key={user.id} className={`border-t border-[#15283a] hover:bg-[#102133] ${selectedUserId === user.id ? 'bg-[#11283b]' : ''}`}><td className="px-5 py-4"><p className="text-[#f5ead6] font-sans text-sm">{user.full_name || 'Unnamed user'}</p><p className="text-[#8191a2] font-sans text-xs">{user.email}</p></td><td className="px-5 py-4 text-[#c8b89a] font-sans text-xs">{organizations.find(org => org.id === user.org_id)?.name || 'Platform'}{user.church_id ? ` · ${churches.find(church => church.id === user.church_id)?.name || 'Church'}` : ''}{branch ? ` · ${branch.name}` : ''}</td><td className="px-5 py-4"><select value={user.role || 'operator'} onChange={event => changeRole(user, event.target.value)} className="bg-[#09131e] border border-[#243444] text-[#c8b89a] rounded-lg px-2 py-1.5 text-xs font-sans">{ROLES.map(role => <option key={role} value={role}>{label(role)}</option>)}</select></td><td className="px-5 py-4"><button onClick={() => setSelectedUserId(user.id)} className={`text-xs font-sans ${selectedUserId === user.id ? 'text-[#d4af37]' : 'text-[#8191a2] hover:text-[#f5ead6]'}`}>{selectedUserId === user.id ? 'Editing below' : 'Manage overrides →'}</button></td></tr>; })}</tbody></table></div>
+        </section>
+
+        <section className={`${CARD} p-6`}>
+          <div className="flex items-start justify-between gap-4 mb-5"><div><p className="text-[#d4af37] font-sans text-[10px] uppercase tracking-wider">Branch scope</p><h2 className="font-serif text-2xl mt-1">Assign a user to a branch</h2><p className="text-[#718397] font-sans text-xs mt-2">Church admins can manage all branches. Branch admins and operators can be limited to one assigned branch.</p></div><span className="text-[#5a6a7a] font-sans text-xs">{branches.length} branch{branches.length === 1 ? '' : 'es'}</span></div>
+          <div className="grid gap-4 md:grid-cols-4 items-end"><label className="font-sans text-xs text-[#8191a2]">User<select className={`${INPUT} mt-1`} value={selectedUserId} onChange={event => setSelectedUserId(event.target.value)}>{userRows.map(user => <option key={user.id} value={user.id}>{user.email}</option>)}</select></label><label className="font-sans text-xs text-[#8191a2]">Branch<select className={`${INPUT} mt-1`} value={branchChoice} onChange={event => setBranchChoice(event.target.value)}><option value="">No branch</option>{selectedUserBranches.map(branch => <option key={branch.id} value={branch.id}>{branch.name}</option>)}</select></label><label className="font-sans text-xs text-[#8191a2]">Membership role<select className={`${INPUT} mt-1`} value={branchRole} onChange={event => setBranchRole(event.target.value)}><option value="member">Member</option><option value="operator">Operator</option><option value="branch_admin">Branch admin</option></select></label><button onClick={saveBranchAssignment} disabled={saving || !selectedUserId} className="bg-[#d4af37] text-[#07111b] rounded-lg px-5 py-2 font-sans font-semibold text-sm disabled:opacity-50">Save branch assignment</button></div>
         </section>
 
         <section className="grid gap-6 xl:grid-cols-2">

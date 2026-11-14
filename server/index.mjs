@@ -20,7 +20,7 @@ const TABLE_COLUMNS = {
   sermons: ['id', 'church_id', 'title', 'preacher', 'sermon_date', 'notes', 'created_at'],
   sermon_verses: ['id', 'sermon_id', 'reference', 'book', 'chapter', 'verse_start', 'verse_end', 'verse_text', 'verses', 'translation_name', 'displayed_at'],
   church_branches: ['id', 'church_id', 'name', 'code', 'address', 'phone', 'is_active', 'created_at'],
-  church_memberships: ['id', 'church_id', 'user_id', 'membership_role', 'status', 'joined_at'],
+  church_memberships: ['id', 'church_id', 'user_id', 'branch_id', 'membership_role', 'status', 'joined_at'],
   permissions: ['id', 'code', 'description'],
   role_permissions: ['role_name', 'permission_id'],
   user_permissions: ['user_id', 'permission_id', 'effect', 'created_at'],
@@ -35,7 +35,7 @@ const TABLE_COLUMNS = {
 
 const PUBLIC_READ_TABLES = new Set(['churches', 'live_sessions']);
 const ADMIN_ROLES = new Set(['super_admin', 'org_admin', 'church_admin']);
-const VALID_ROLES = new Set(['super_admin', 'org_admin', 'church_admin', 'operator', 'pastor', 'sermon_editor', 'finance_admin', 'event_manager', 'media_manager', 'church_member']);
+const VALID_ROLES = new Set(['super_admin', 'org_admin', 'church_admin', 'branch_admin', 'operator', 'pastor', 'sermon_editor', 'finance_admin', 'event_manager', 'media_manager', 'church_member']);
 
 function permissionFor(table, operation, user) {
   if (!user || user.role === 'super_admin') return null;
@@ -44,7 +44,9 @@ function permissionFor(table, operation, user) {
   if (['permissions', 'role_permissions', 'user_permissions'].includes(table)) return 'platform.manage_roles';
   if (table === 'profiles') return operation === 'select' && (user.role === 'operator' || user.role === 'pastor') ? null : 'platform.manage_users';
   if (table === 'organizations') return 'organizations.manage';
-  if (['churches', 'church_branches'].includes(table)) return operation === 'select' ? null : 'churches.manage';
+  if (table === 'church_branches') return operation === 'select' ? null : (user.role === 'branch_admin' ? 'branches.manage' : 'churches.manage');
+  if (table === 'church_memberships') return operation === 'select' ? null : (user.role === 'branch_admin' ? 'branch.members.manage' : 'churches.manage');
+  if (table === 'churches') return operation === 'select' ? null : 'churches.manage';
   if (['live_sessions'].includes(table)) return 'bible.operator';
   if (['sermons', 'sermon_verses'].includes(table)) return operation === 'select' ? 'archive.view' : 'sermons.manage';
   if (['subscription_plans', 'church_subscriptions', 'subscription_events', 'church_usage_counters'].includes(table)) return 'subscriptions.manage';
@@ -310,12 +312,17 @@ app.post('/api/admin/users', requireAuth, requireSuperAdmin, async (req, res) =>
     const role = String(req.body.role || 'operator');
     const orgId = req.body.org_id || null;
     const churchId = req.body.church_id || null;
+    const branchId = req.body.branch_id || null;
     if (!email || password.length < 8) return res.status(400).json({ error: 'Email and an 8-character password are required' });
     if (!VALID_ROLES.has(role)) return res.status(400).json({ error: 'That role is not available' });
     if (churchId && !orgId) return res.status(400).json({ error: 'A church must belong to an organization' });
     if (churchId) {
       const [churchRows] = await db().execute('SELECT id FROM churches WHERE id = ? AND org_id = ? LIMIT 1', [churchId, orgId]);
       if (!churchRows[0]) return res.status(400).json({ error: 'The selected church does not belong to the selected organization' });
+    }
+    if (branchId) {
+      const [branchRows] = await db().execute('SELECT id, church_id FROM church_branches WHERE id = ? AND church_id = ? LIMIT 1', [branchId, churchId]);
+      if (!branchRows[0]) return res.status(400).json({ error: 'The selected branch does not belong to the selected church' });
     }
     const [existing] = await db().execute('SELECT id FROM users WHERE email = ? LIMIT 1', [email]);
     if (existing[0]) return res.status(409).json({ error: 'A user with this email already exists' });
@@ -325,6 +332,7 @@ app.post('/api/admin/users', requireAuth, requireSuperAdmin, async (req, res) =>
       await connection.beginTransaction();
       await connection.execute('INSERT INTO users (id, email, password_hash, email_confirmed_at) VALUES (?, ?, ?, NOW())', [id, email, await passwordHash(password)]);
       await connection.execute('INSERT INTO profiles (id, full_name, role, org_id, church_id) VALUES (?, ?, ?, ?, ?)', [id, fullName, role, orgId, churchId]);
+      if (branchId) await connection.execute('INSERT INTO church_memberships (id, church_id, user_id, branch_id, membership_role, status) VALUES (?, ?, ?, ?, ?, ?)', [newId(), churchId, id, branchId, role, 'active']);
       await connection.commit();
     } catch (error) {
       await connection.rollback();

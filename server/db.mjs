@@ -33,10 +33,24 @@ export async function initDatabase() {
   pool = mysql.createPool(config);
   const schema = await fs.readFile(path.resolve('server/schema.mysql.sql'), 'utf8');
   await pool.query(schema);
+  const [membershipColumns] = await pool.execute(
+    `SELECT COUNT(*) AS count
+       FROM information_schema.columns
+      WHERE table_schema = ? AND table_name = 'church_memberships' AND column_name = 'branch_id'`,
+    [config.database],
+  );
+  if (!Number(membershipColumns[0]?.count)) {
+    await pool.query(
+      `ALTER TABLE church_memberships
+         ADD COLUMN branch_id CHAR(36) NULL,
+         ADD CONSTRAINT fk_membership_branch FOREIGN KEY (branch_id) REFERENCES church_branches(id) ON DELETE SET NULL`,
+    );
+  }
   const defaults = {
     super_admin: ['platform.view', 'platform.manage_users', 'platform.manage_roles', 'organizations.manage', 'churches.manage', 'bible.operator', 'sermons.manage', 'archive.view', 'subscriptions.manage', 'platform.settings'],
     org_admin: ['organizations.manage', 'churches.manage', 'bible.operator', 'sermons.manage', 'archive.view'],
-    church_admin: ['churches.manage', 'bible.operator', 'sermons.manage', 'archive.view'],
+    church_admin: ['churches.manage', 'bible.operator', 'sermons.manage', 'archive.view', 'branches.manage', 'branch.members.manage'],
+    branch_admin: ['bible.operator', 'sermons.manage', 'archive.view', 'branches.manage', 'branch.members.manage'],
     operator: ['bible.operator', 'archive.view'],
     pastor: ['bible.operator', 'archive.view'],
     sermon_editor: ['sermons.manage', 'archive.view'],
