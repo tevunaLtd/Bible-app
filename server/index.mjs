@@ -3,7 +3,7 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import { randomUUID } from 'node:crypto';
 import { db, initDatabase } from './db.mjs';
-import { newId, issueToken, passwordHash, passwordMatches, requireAuth, requireSuperAdmin, userWithProfile } from './auth.mjs';
+import { authUserFromRequest, newId, issueToken, passwordHash, passwordMatches, requireAuth, requireSuperAdmin, userWithProfile } from './auth.mjs';
 
 dotenv.config();
 
@@ -12,6 +12,7 @@ app.use(cors());
 app.use(express.json({ limit: '2mb' }));
 
 const TABLE_COLUMNS = {
+  users: ['id', 'email', 'email_confirmed_at', 'created_at'],
   organizations: ['id', 'name', 'slug', 'logo_url', 'platform_status', 'suspended_at', 'suspended_by', 'created_at'],
   churches: ['id', 'org_id', 'name', 'slug', 'logo_url', 'primary_color', 'bg_color', 'text_color', 'default_translation', 'anthropic_key', 'apibible_key', 'platform_status', 'suspended_at', 'suspended_by', 'created_at'],
   profiles: ['id', 'org_id', 'church_id', 'role', 'full_name', 'created_at'],
@@ -22,6 +23,7 @@ const TABLE_COLUMNS = {
   church_memberships: ['id', 'church_id', 'user_id', 'membership_role', 'status', 'joined_at'],
   permissions: ['id', 'code', 'description'],
   role_permissions: ['role_name', 'permission_id'],
+  user_permissions: ['user_id', 'permission_id', 'effect', 'created_at'],
   subscription_plans: ['id', 'code', 'name', 'description', 'price_minor', 'currency', 'billing_interval', 'limits_json', 'is_active', 'created_at'],
   church_subscriptions: ['id', 'church_id', 'plan_id', 'status', 'provider', 'provider_customer_id', 'provider_subscription_id', 'current_period_start', 'current_period_end', 'created_at', 'updated_at'],
   subscription_events: ['id', 'church_id', 'provider', 'event_type', 'provider_event_id', 'payload_json', 'processed_at', 'created_at'],
@@ -33,6 +35,7 @@ const TABLE_COLUMNS = {
 
 const PUBLIC_READ_TABLES = new Set(['churches', 'live_sessions']);
 const ADMIN_ROLES = new Set(['super_admin', 'org_admin', 'church_admin']);
+const VALID_ROLES = new Set(['super_admin', 'org_admin', 'church_admin', 'operator', 'pastor', 'sermon_editor', 'finance_admin', 'event_manager', 'media_manager', 'church_member']);
 
 function jsonValue(value) {
   if (value === undefined || value === null) return value;
@@ -74,7 +77,7 @@ function scopeFor(table, user, method) {
   if (method === 'insert' && (table === 'organizations' || table === 'churches' || table === 'live_sessions') && !user.org_id) {
     return { sql: '1=1', params: [] };
   }
-  if (['platform_settings', 'platform_activity_logs'].includes(table)) {
+  if (['platform_settings', 'platform_activity_logs', 'permissions', 'role_permissions', 'user_permissions'].includes(table)) {
     throw Object.assign(new Error('Super administrator access required'), { status: 403 });
   }
 
@@ -96,7 +99,7 @@ function scopeFor(table, user, method) {
   if (table === 'sermon_verses') return user.church_id
     ? { sql: 'EXISTS (SELECT 1 FROM sermons scoped_sermon WHERE scoped_sermon.id = sermon_verses.sermon_id AND scoped_sermon.church_id = ?)', params: [user.church_id] }
     : { sql: '1=0', params: [] };
-  if (['permissions', 'role_permissions', 'subscription_plans', 'subscription_events'].includes(table)) {
+  if (['permissions', 'role_permissions', 'user_permissions', 'subscription_plans', 'subscription_events'].includes(table)) {
     if (table === 'subscription_plans') return { sql: '1=1', params: [] };
     throw Object.assign(new Error('Insufficient permissions'), { status: 403 });
   }
@@ -259,6 +262,38 @@ app.post('/api/auth/login', async (req, res) => {
   } catch (error) { res.status(500).json({ error: error.message }); }
 });
 
+app.post('/api/admin/users', requireAuth, requireSuperAdmin, async (req, res) => {
+  try {
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const fullName = String(req.body.full_name || '').trim() || email;
+    const password = String(req.body.password || '');
+    const role = String(req.body.role || 'operator');
+    const orgId = req.body.org_id || null;
+    const churchId = req.body.church_id || null;
+    if (!email || password.length < 8) return res.status(400).json({ error: 'Email and an 8-character password are required' });
+    if (!VALID_ROLES.has(role)) return res.status(400).json({ error: 'That role is not available' });
+    if (churchId && !orgId) return res.status(400).json({ error: 'A church must belong to an organization' });
+    if (churchId) {
+      const [churchRows] = await db().execute('SELECT id FROM churches WHERE id = ? AND org_id = ? LIMIT 1', [churchId, orgId]);
+      if (!churchRows[0]) return res.status(400).json({ error: 'The selected church does not belong to the selected organization' });
+    }
+    const [existing] = await db().execute('SELECT id FROM users WHERE email = ? LIMIT 1', [email]);
+    if (existing[0]) return res.status(409).json({ error: 'A user with this email already exists' });
+    const id = newId();
+    const connection = await db().getConnection();
+    try {
+      await connection.beginTransaction();
+      await connection.execute('INSERT INTO users (id, email, password_hash, email_confirmed_at) VALUES (?, ?, ?, NOW())', [id, email, await passwordHash(password)]);
+      await connection.execute('INSERT INTO profiles (id, full_name, role, org_id, church_id) VALUES (?, ?, ?, ?, ?)', [id, fullName, role, orgId, churchId]);
+      await connection.commit();
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally { connection.release(); }
+    res.status(201).json({ data: { user: await userWithProfile(id) }, error: null });
+  } catch (error) { res.status(error.code === 'ER_DUP_ENTRY' ? 409 : 400).json({ error: error.message }); }
+});
+
 app.get('/api/auth/me', requireAuth, (req, res) => res.json({ data: { user: req.user, session: { user: req.user } } }));
 app.post('/api/auth/signout', (_req, res) => res.json({ data: {} }));
 
@@ -276,7 +311,7 @@ app.post('/api/data/:table', async (req, res) => {
   const user = await (async () => {
     const header = req.headers.authorization || '';
     if (!header.startsWith('Bearer ')) return null;
-    try { return await (await import('./auth.mjs')).authUserFromRequest(req); } catch { return null; }
+    try { return await authUserFromRequest(req); } catch { return null; }
   })();
   req.user = user;
   try {

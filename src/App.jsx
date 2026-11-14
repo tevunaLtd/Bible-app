@@ -27,6 +27,7 @@ import ArchivePage      from './pages/ArchivePage';
 import SongsPage        from './pages/SongsPage';
 import DashboardPage    from './pages/DashboardPage';
 import SuperAdminPage   from './pages/SuperAdminPage';
+import AccessControlPage from './pages/AccessControlPage';
 import CongregationPage from './pages/CongregationPage';
 import ProjectionPage   from './pages/ProjectionPage';
 import ShemaBrand       from './components/ShemaBrand';
@@ -85,6 +86,7 @@ function AppRoutes() {
       <Route path="/songs"    element={<ProtectedRoute><SongsPage /></ProtectedRoute>} />
       <Route path="/dashboard" element={<ProtectedRoute><DashboardPage /></ProtectedRoute>} />
       <Route path="/superadmin" element={<ProtectedRoute><SuperAdminRoute><SuperAdminPage /></SuperAdminRoute></ProtectedRoute>} />
+      <Route path="/superadmin/access" element={<ProtectedRoute><SuperAdminRoute><AccessControlPage /></SuperAdminRoute></ProtectedRoute>} />
 
       {/* Default: go to operator */}
       <Route path="*" element={<Navigate to="/operator" replace />} />

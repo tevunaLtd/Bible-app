@@ -300,6 +300,7 @@ export default function SuperAdminPage() {
         <div className="ml-auto flex items-center gap-4">
           <Link to="/dashboard" className="text-[#8191a2] hover:text-[#f5ead6] font-sans text-sm">Dashboard</Link>
           <Link to="/operator" className="text-[#8191a2] hover:text-[#f5ead6] font-sans text-sm">Operator</Link>
+          <Link to="/superadmin/access" className="text-[#d4af37] hover:text-[#f5ead6] font-sans text-sm">Access control</Link>
           <button onClick={() => load({ silent: true })} disabled={refreshing} className="text-[#8191a2] hover:text-[#d4af37] font-sans text-sm">{refreshing ? 'Refreshing…' : '↻ Refresh'}</button>
           <button onClick={signOut} className="text-[#8191a2] hover:text-red-300 font-sans text-sm">Sign out</button>
         </div>

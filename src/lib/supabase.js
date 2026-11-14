@@ -119,8 +119,18 @@ const auth = {
   },
 };
 
+const admin = {
+  async createUser(payload) {
+    try {
+      const response = await request('/admin/users', { method: 'POST', body: JSON.stringify(payload) });
+      return { data: response.data, error: null };
+    } catch (error) { return { data: null, error }; }
+  },
+};
+
 export const supabase = {
   auth,
+  admin,
   from: table => new QueryBuilder(table),
   channel: () => ({ on() { return this; }, subscribe() { return this; } }),
   removeChannel() {},

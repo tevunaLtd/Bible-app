@@ -136,6 +136,16 @@ CREATE TABLE IF NOT EXISTS role_permissions (
   CONSTRAINT fk_role_permission FOREIGN KEY (permission_id) REFERENCES permissions(id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
 
+CREATE TABLE IF NOT EXISTS user_permissions (
+  user_id CHAR(36) NOT NULL,
+  permission_id CHAR(36) NOT NULL,
+  effect VARCHAR(16) NOT NULL DEFAULT 'allow',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (user_id, permission_id),
+  CONSTRAINT fk_user_permission_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_user_permission_permission FOREIGN KEY (permission_id) REFERENCES permissions(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS subscription_plans (
   id CHAR(36) PRIMARY KEY,
   code VARCHAR(64) NOT NULL UNIQUE,
@@ -225,6 +235,18 @@ CREATE TABLE IF NOT EXISTS platform_activity_logs (
 ) ENGINE=InnoDB;
 
 INSERT IGNORE INTO platform_settings (id, subscription_enforcement_enabled) VALUES (1, 0);
+
+INSERT IGNORE INTO permissions (id, code, description) VALUES
+  (UUID(), 'platform.view', 'View the platform command centre'),
+  (UUID(), 'platform.manage_users', 'Create users and manage user access'),
+  (UUID(), 'platform.manage_roles', 'Assign roles and role permissions'),
+  (UUID(), 'organizations.manage', 'Create and manage organizations'),
+  (UUID(), 'churches.manage', 'Create and manage churches'),
+  (UUID(), 'bible.operator', 'Operate live Bible and sermon display'),
+  (UUID(), 'sermons.manage', 'Create and manage sermon sessions'),
+  (UUID(), 'archive.view', 'View and export sermon archive'),
+  (UUID(), 'subscriptions.manage', 'View subscription plans and tenant billing'),
+  (UUID(), 'platform.settings', 'Manage platform settings');
 
 INSERT IGNORE INTO subscription_plans (id, code, name, description, price_minor, currency, billing_interval)
 VALUES
