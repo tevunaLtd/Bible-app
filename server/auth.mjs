@@ -30,7 +30,18 @@ export async function userWithProfile(userId) {
       LIMIT 1`,
     [userId],
   );
-  return rows[0] || null;
+  if (!rows[0]) return null;
+  const [memberships] = await db().execute(
+    `SELECT church_id, branch_id, membership_role, status
+       FROM church_memberships
+      WHERE user_id = ? AND status = 'active'`,
+    [userId],
+  );
+  return {
+    ...rows[0],
+    memberships,
+    branch_ids: memberships.map(item => item.branch_id).filter(Boolean),
+  };
 }
 
 export async function authUserFromRequest(req) {

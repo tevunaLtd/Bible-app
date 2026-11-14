@@ -124,6 +124,11 @@ function scopeFor(table, user, method) {
   }
 
   if (table === 'profiles') {
+    if (user.role === 'branch_admin') {
+      const ids = user.branch_ids || [];
+      if (!ids.length) return { sql: '`id` = ?', params: [user.id] };
+      return { sql: `(\`id\` = ? OR \`id\` IN (SELECT user_id FROM church_memberships WHERE branch_id IN (${ids.map(() => '?').join(', ')})))`, params: [user.id, ...ids] };
+    }
     return ADMIN_ROLES.has(user.role) && user.org_id
       ? { sql: '`org_id` = ?', params: [user.org_id] }
       : { sql: '`id` = ?', params: [user.id] };
@@ -133,6 +138,17 @@ function scopeFor(table, user, method) {
     : { sql: '1=0', params: [] };
   if (['churches', 'church_branches', 'church_memberships', 'church_subscriptions', 'church_usage_counters', 'activity_logs'].includes(table)) {
     if (!user.org_id) return { sql: '1=0', params: [] };
+    if (user.role === 'branch_admin' && table === 'church_branches') {
+      const ids = user.branch_ids || [];
+      return ids.length ? { sql: `id IN (${ids.map(() => '?').join(', ')})`, params: ids } : { sql: '1=0', params: [] };
+    }
+    if (user.role === 'branch_admin' && table === 'church_memberships') {
+      const ids = user.branch_ids || [];
+      return ids.length ? { sql: `branch_id IN (${ids.map(() => '?').join(', ')})`, params: ids } : { sql: '1=0', params: [] };
+    }
+    if (user.role === 'branch_admin' && table === 'churches') return user.church_id
+      ? { sql: '`id` = ?', params: [user.church_id] }
+      : { sql: '1=0', params: [] };
     return { sql: table === 'churches' ? '`org_id` = ?' : '`church_id` IN (SELECT id FROM churches WHERE org_id = ?)', params: [user.org_id] };
   }
   if (table === 'live_sessions' || table === 'sermons') return user.church_id
