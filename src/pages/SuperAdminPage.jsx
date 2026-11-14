@@ -25,7 +25,7 @@ const TABS = [
 ];
 
 const ROLES = [
-  'super_admin', 'org_admin', 'church_admin', 'operator', 'pastor',
+  'super_admin', 'org_admin', 'church_admin', 'branch_admin', 'operator', 'pastor',
   'sermon_editor', 'finance_admin', 'event_manager', 'media_manager', 'church_member',
 ];
 
