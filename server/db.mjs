@@ -33,6 +33,27 @@ export async function initDatabase() {
   pool = mysql.createPool(config);
   const schema = await fs.readFile(path.resolve('server/schema.mysql.sql'), 'utf8');
   await pool.query(schema);
+  const defaults = {
+    super_admin: ['platform.view', 'platform.manage_users', 'platform.manage_roles', 'organizations.manage', 'churches.manage', 'bible.operator', 'sermons.manage', 'archive.view', 'subscriptions.manage', 'platform.settings'],
+    org_admin: ['organizations.manage', 'churches.manage', 'bible.operator', 'sermons.manage', 'archive.view'],
+    church_admin: ['churches.manage', 'bible.operator', 'sermons.manage', 'archive.view'],
+    operator: ['bible.operator', 'archive.view'],
+    pastor: ['bible.operator', 'archive.view'],
+    sermon_editor: ['sermons.manage', 'archive.view'],
+    finance_admin: ['subscriptions.manage'],
+    event_manager: [],
+    media_manager: [],
+    church_member: [],
+  };
+  for (const [role, codes] of Object.entries(defaults)) {
+    for (const code of codes) {
+      await pool.execute(
+        `INSERT IGNORE INTO role_permissions (role_name, permission_id)
+         SELECT ?, id FROM permissions WHERE code = ?`,
+        [role, code],
+      );
+    }
+  }
   return pool;
 }
 

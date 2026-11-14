@@ -37,6 +37,46 @@ const PUBLIC_READ_TABLES = new Set(['churches', 'live_sessions']);
 const ADMIN_ROLES = new Set(['super_admin', 'org_admin', 'church_admin']);
 const VALID_ROLES = new Set(['super_admin', 'org_admin', 'church_admin', 'operator', 'pastor', 'sermon_editor', 'finance_admin', 'event_manager', 'media_manager', 'church_member']);
 
+function permissionFor(table, operation, user) {
+  if (!user || user.role === 'super_admin') return null;
+  if ((table === 'organizations' || table === 'churches' || table === 'live_sessions') && !user.org_id && operation !== 'select') return null;
+  if (table === 'users') return 'platform.manage_users';
+  if (['permissions', 'role_permissions', 'user_permissions'].includes(table)) return 'platform.manage_roles';
+  if (table === 'profiles') return operation === 'select' && (user.role === 'operator' || user.role === 'pastor') ? null : 'platform.manage_users';
+  if (table === 'organizations') return 'organizations.manage';
+  if (['churches', 'church_branches'].includes(table)) return operation === 'select' ? null : 'churches.manage';
+  if (['live_sessions'].includes(table)) return 'bible.operator';
+  if (['sermons', 'sermon_verses'].includes(table)) return operation === 'select' ? 'archive.view' : 'sermons.manage';
+  if (['subscription_plans', 'church_subscriptions', 'subscription_events', 'church_usage_counters'].includes(table)) return 'subscriptions.manage';
+  if (table === 'platform_settings' || table === 'platform_activity_logs') return 'platform.settings';
+  return null;
+}
+
+async function hasPermission(user, code) {
+  if (!code || user.role === 'super_admin') return true;
+  const [rows] = await db().execute(
+    `SELECT CASE
+       WHEN EXISTS (
+         SELECT 1 FROM user_permissions up
+         JOIN permissions p ON p.id = up.permission_id
+        WHERE up.user_id = ? AND p.code = ? AND up.effect = 'deny'
+       ) THEN 0
+       WHEN EXISTS (
+         SELECT 1 FROM user_permissions up
+         JOIN permissions p ON p.id = up.permission_id
+        WHERE up.user_id = ? AND p.code = ? AND up.effect = 'allow'
+       ) THEN 1
+       WHEN EXISTS (
+         SELECT 1 FROM role_permissions rp
+         JOIN permissions p ON p.id = rp.permission_id
+        WHERE rp.role_name = ? AND p.code = ?
+       ) THEN 1
+       ELSE 0 END AS allowed`,
+    [user.id, code, user.id, code, user.role, code],
+  );
+  return Boolean(rows[0]?.allowed);
+}
+
 function jsonValue(value) {
   if (value === undefined || value === null) return value;
   if (typeof value !== 'object') return value;
@@ -316,12 +356,16 @@ app.post('/api/data/:table', async (req, res) => {
   req.user = user;
   try {
     const operation = req.body.operation || 'select';
+    if (operation !== 'select' && !user) return res.status(401).json({ error: 'Authentication required' });
+    const requiredPermission = permissionFor(table, operation, user);
+    if (requiredPermission && !(await hasPermission(user, requiredPermission))) {
+      return res.status(403).json({ error: `Permission required: ${requiredPermission}` });
+    }
     if (operation === 'select') {
       const count = req.body.head ? await countRows(req, table, req.body) : undefined;
       const data = req.body.head ? null : await queryRows(req, table, req.body);
       return res.json({ data, count, error: null });
     }
-    if (!user) return res.status(401).json({ error: 'Authentication required' });
     if (operation === 'insert') return res.status(201).json({ data: await insertRows(req, table, req.body), error: null });
     if (operation === 'update') return res.json({ data: await updateRows(req, table, req.body), error: null });
     if (operation === 'delete') return res.json({ data: await deleteRows(req, table, req.body), error: null });
