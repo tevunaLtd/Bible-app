@@ -161,6 +161,7 @@ export default function AdminPage() {
   const [churches, setChurches] = useState([]);
   const [branches, setBranches] = useState([]);
   const [users,    setUsers]    = useState([]);
+  const [memberships, setMemberships] = useState([]);
   const [org,      setOrg]      = useState(null);
   const [loading,  setLoading]  = useState(true);
   const [editing,  setEditing]  = useState(null);  // church being edited (or 'new')
@@ -177,16 +178,18 @@ export default function AdminPage() {
 
   async function load() {
     if (!profile?.org_id) return;
-    const [{ data: org }, { data: chs }, { data: usrs }, { data: brs }] = await Promise.all([
+    const [{ data: org }, { data: chs }, { data: usrs }, { data: brs }, { data: memberRows }] = await Promise.all([
       supabase.from('organizations').select('*').eq('id', profile.org_id).single(),
       supabase.from('churches').select('*').eq('org_id', profile.org_id).order('created_at'),
       supabase.from('profiles').select('*').eq('org_id', profile.org_id).order('created_at'),
       supabase.from('church_branches').select('*').order('name'),
+      supabase.from('church_memberships').select('*').order('joined_at'),
     ]);
     setOrg(org); setOrgName(org?.name || '');
     setChurches(chs || []);
     setUsers(usrs || []);
     setBranches(brs || []);
+    setMemberships(memberRows || []);
     setLoading(false);
   }
 
@@ -202,7 +205,25 @@ export default function AdminPage() {
 
   async function assignChurch(userId, churchId) {
     await supabase.from('profiles').update({ church_id: churchId || null }).eq('id', userId);
+    await supabase.from('church_memberships').delete().eq('user_id', userId);
     if (userId === profile.id) await refreshProfile();
+    load();
+  }
+
+  async function assignBranch(user, branchId) {
+    const existing = memberships.find(item => item.user_id === user.id);
+    const removed = await supabase.from('church_memberships').delete().eq('user_id', user.id);
+    if (removed.error) return;
+    if (branchId) {
+      const branch = branches.find(item => item.id === branchId);
+      if (!branch) return;
+      const membershipRole = existing?.membership_role
+        || (user.role === 'branch_admin' ? 'branch_admin' : user.role === 'operator' ? 'operator' : 'member');
+      await supabase.from('church_memberships').insert({
+        id: crypto.randomUUID(), church_id: branch.church_id, user_id: user.id,
+        branch_id: branch.id, membership_role: membershipRole, status: 'active',
+      });
+    }
     load();
   }
 
@@ -223,6 +244,8 @@ export default function AdminPage() {
   }
 
   const SEL = 'bg-[#0d1b2a] border border-[#243444] text-[#c8b89a] font-sans text-xs rounded-lg px-2 py-1.5 focus:outline-none';
+  const membershipByUser = new Map(memberships.map(item => [item.user_id, item]));
+  const branchStaffCount = branchId => memberships.filter(item => item.branch_id === branchId && item.status === 'active').length;
 
   if (loading) return (
     <div className="min-h-screen bg-[#0d1b2a] flex flex-col items-center justify-center gap-3">
@@ -315,11 +338,11 @@ export default function AdminPage() {
               <h2 className="text-[#c8b89a] font-sans font-semibold">{users.length} User{users.length !== 1 ? 's' : ''}</h2>
             </div>
             <div className="bg-[#0d1b2a] border border-[#1e3050] rounded-xl overflow-hidden">
-              <div className="grid grid-cols-4 gap-4 px-5 py-3 border-b border-[#1e3050] text-[#5a6a7a] font-sans text-xs uppercase tracking-wider">
-                <span>Name / Email</span><span>Role</span><span>Church</span><span></span>
+              <div className="grid grid-cols-5 gap-4 px-5 py-3 border-b border-[#1e3050] text-[#5a6a7a] font-sans text-xs uppercase tracking-wider">
+                <span>Name / Email</span><span>Role</span><span>Church</span><span>Branch</span><span></span>
               </div>
               {users.map(u => (
-                <div key={u.id} className="grid grid-cols-4 gap-4 items-center px-5 py-3 border-b border-[#0f1f2f] last:border-0">
+                <div key={u.id} className="grid grid-cols-5 gap-4 items-center px-5 py-3 border-b border-[#0f1f2f] last:border-0">
                   <div>
                     <p className="text-[#c8b89a] font-sans text-sm">{u.full_name || '—'}</p>
                     <p className="text-[#4a5a6a] font-sans text-xs">{u.id.slice(0,8)}…</p>
@@ -330,6 +353,10 @@ export default function AdminPage() {
                   <select value={u.church_id || ''} onChange={e => assignChurch(u.id, e.target.value)} className={SEL}>
                     <option value="">— unassigned —</option>
                     {churches.map(ch => <option key={ch.id} value={ch.id}>{ch.name}</option>)}
+                  </select>
+                  <select value={membershipByUser.get(u.id)?.branch_id || ''} onChange={e => assignBranch(u, e.target.value)} className={SEL} disabled={!u.church_id}>
+                    <option value="">— no branch —</option>
+                    {branches.filter(branch => branch.church_id === u.church_id).map(branch => <option key={branch.id} value={branch.id}>{branch.name}</option>)}
                   </select>
                   <span />
                 </div>
@@ -345,7 +372,7 @@ export default function AdminPage() {
           <div className="space-y-4">
             <div className="flex items-center justify-between"><div><h2 className="text-[#c8b89a] font-sans font-semibold">{branches.length} Branch{branches.length !== 1 ? 'es' : ''}</h2><p className="text-[#5a6a7a] font-sans text-xs mt-1">Manage campuses and locations under your church organization.</p></div><button onClick={() => setBranchEditing('new')} className="bg-[#d4af37] hover:bg-[#c4a030] text-[#0d1b2a] font-sans font-semibold px-4 py-2 rounded-lg text-sm">+ Add branch</button></div>
             {branchEditing === 'new' && <BranchForm churches={churches} onSave={() => { setBranchEditing(null); load(); }} onCancel={() => setBranchEditing(null)} />}
-            <div className="space-y-3">{branches.map(branch => { const parent = churches.find(church => church.id === branch.church_id); return branchEditing?.id === branch.id ? <BranchForm key={branch.id} churches={churches} initial={branch} onSave={() => { setBranchEditing(null); load(); }} onCancel={() => setBranchEditing(null)} /> : <div key={branch.id} className="bg-[#0d1b2a] border border-[#1e3050] rounded-xl p-5 flex items-center justify-between gap-4"><div><p className="text-[#f5ead6] font-sans font-semibold">{branch.name} {branch.code && <span className="text-[#5a6a7a] font-normal">· {branch.code}</span>}</p><p className="text-[#8191a2] font-sans text-xs mt-1">{parent?.name || 'Unknown church'}{branch.address ? ` · ${branch.address}` : ''}</p><p className={`font-sans text-xs mt-2 ${branch.is_active ? 'text-green-300' : 'text-red-300'}`}>{branch.is_active ? 'Active' : 'Inactive'}</p></div><div className="flex gap-2"><button onClick={() => setBranchEditing(branch)} className="border border-[#243444] text-[#6a7a8a] hover:text-[#c8b89a] font-sans text-xs px-3 py-1.5 rounded-lg">Edit</button><button onClick={() => toggleBranch(branch)} className="border border-[#243444] text-[#6a7a8a] hover:text-[#d4af37] font-sans text-xs px-3 py-1.5 rounded-lg">{branch.is_active ? 'Deactivate' : 'Activate'}</button></div></div>; })}{!branches.length && branchEditing !== 'new' && <div className="bg-[#0d1b2a] border border-[#1e3050] rounded-xl p-10 text-center text-[#5a6a7a] font-sans text-sm">No branches have been created yet.</div>}</div>
+            <div className="space-y-3">{branches.map(branch => { const parent = churches.find(church => church.id === branch.church_id); return branchEditing?.id === branch.id ? <BranchForm key={branch.id} churches={churches} initial={branch} onSave={() => { setBranchEditing(null); load(); }} onCancel={() => setBranchEditing(null)} /> : <div key={branch.id} className="bg-[#0d1b2a] border border-[#1e3050] rounded-xl p-5 flex items-center justify-between gap-4"><div><p className="text-[#f5ead6] font-sans font-semibold">{branch.name} {branch.code && <span className="text-[#5a6a7a] font-normal">· {branch.code}</span>}</p><p className="text-[#8191a2] font-sans text-xs mt-1">{parent?.name || 'Unknown church'}{branch.address ? ` · ${branch.address}` : ''}</p><p className={`font-sans text-xs mt-2 ${branch.is_active ? 'text-green-300' : 'text-red-300'}`}>{branch.is_active ? 'Active' : 'Inactive'} <span className="text-[#5a6a7a]">· {branchStaffCount(branch.id)} assigned staff</span></p></div><div className="flex gap-2"><button onClick={() => setBranchEditing(branch)} className="border border-[#243444] text-[#6a7a8a] hover:text-[#c8b89a] font-sans text-xs px-3 py-1.5 rounded-lg">Edit</button><button onClick={() => toggleBranch(branch)} className="border border-[#243444] text-[#6a7a8a] hover:text-[#d4af37] font-sans text-xs px-3 py-1.5 rounded-lg">{branch.is_active ? 'Deactivate' : 'Activate'}</button></div></div>; })}{!branches.length && branchEditing !== 'new' && <div className="bg-[#0d1b2a] border border-[#1e3050] rounded-xl p-10 text-center text-[#5a6a7a] font-sans text-sm">No branches have been created yet.</div>}</div>
           </div>
         )}
 
