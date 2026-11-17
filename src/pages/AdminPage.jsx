@@ -113,6 +113,45 @@ function ChurchForm({ org, initial, onSave, onCancel }) {
   );
 }
 
+function BranchForm({ churches, initial, defaultChurchId, onSave, onCancel }) {
+  const [form, setForm] = useState(initial || {
+    church_id: defaultChurchId || churches[0]?.id || '',
+    name: '', code: '', address: '', phone: '', is_active: 1,
+  });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  function set(key, value) { setForm(current => ({ ...current, [key]: value })); }
+
+  async function handleSave(event) {
+    event.preventDefault();
+    setSaving(true); setError('');
+    const payload = { ...form, is_active: form.is_active ? 1 : 0 };
+    const result = initial?.id
+      ? await supabase.from('church_branches').update(payload).eq('id', initial.id)
+      : await supabase.from('church_branches').insert(payload).select().single();
+    if (result.error) setError(result.error.message);
+    else onSave();
+    setSaving(false);
+  }
+
+  return (
+    <form onSubmit={handleSave} className="bg-[#1a2a3a] border border-[#243444] rounded-2xl p-6 space-y-4">
+      <h3 className="text-[#d4af37] font-sans font-semibold text-sm">{initial?.id ? 'Edit branch' : 'New branch'}</h3>
+      <div className="grid grid-cols-2 gap-4">
+        <div><label className={LBL}>Church *</label><select value={form.church_id} onChange={event => set('church_id', event.target.value)} required className={INP} disabled={Boolean(initial?.id)}>{churches.map(church => <option key={church.id} value={church.id}>{church.name}</option>)}</select></div>
+        <div><label className={LBL}>Branch name *</label><input value={form.name} onChange={event => set('name', event.target.value)} required className={INP} placeholder="Main campus" /></div>
+        <div><label className={LBL}>Branch code</label><input value={form.code || ''} onChange={event => set('code', event.target.value)} className={INP} placeholder="HQ" /></div>
+        <div><label className={LBL}>Phone</label><input value={form.phone || ''} onChange={event => set('phone', event.target.value)} className={INP} placeholder="Optional" /></div>
+      </div>
+      <div><label className={LBL}>Address</label><textarea value={form.address || ''} onChange={event => set('address', event.target.value)} className={`${INP} min-h-20`} placeholder="Branch address" /></div>
+      <label className="flex items-center gap-2 text-[#c8b89a] font-sans text-sm"><input type="checkbox" checked={Boolean(form.is_active)} onChange={event => set('is_active', event.target.checked ? 1 : 0)} className="accent-[#d4af37]" /> Active branch</label>
+      {error && <p className="text-red-400 font-sans text-sm">{error}</p>}
+      <div className="flex gap-3"><button type="button" onClick={onCancel} className="flex-1 border border-[#243444] text-[#6a7a8a] hover:text-[#c8b89a] font-sans py-2 rounded-lg text-sm">Cancel</button><button type="submit" disabled={saving} className="flex-1 bg-[#d4af37] hover:bg-[#c4a030] disabled:opacity-50 text-[#0d1b2a] font-sans font-semibold py-2 rounded-lg text-sm">{saving ? 'Saving…' : 'Save branch'}</button></div>
+    </form>
+  );
+}
+
 // ── Main AdminPage ────────────────────────────────────────────
 export default function AdminPage() {
   const { profile, church: myChurch, signOut, refreshProfile } = useAuth();
@@ -120,10 +159,12 @@ export default function AdminPage() {
 
   const [tab,      setTab]      = useState('churches');
   const [churches, setChurches] = useState([]);
+  const [branches, setBranches] = useState([]);
   const [users,    setUsers]    = useState([]);
   const [org,      setOrg]      = useState(null);
   const [loading,  setLoading]  = useState(true);
   const [editing,  setEditing]  = useState(null);  // church being edited (or 'new')
+  const [branchEditing, setBranchEditing] = useState(null);
   const [orgName,  setOrgName]  = useState('');
   const [orgSaving,setOrgSaving]= useState(false);
 
@@ -136,14 +177,16 @@ export default function AdminPage() {
 
   async function load() {
     if (!profile?.org_id) return;
-    const [{ data: org }, { data: chs }, { data: usrs }] = await Promise.all([
+    const [{ data: org }, { data: chs }, { data: usrs }, { data: brs }] = await Promise.all([
       supabase.from('organizations').select('*').eq('id', profile.org_id).single(),
       supabase.from('churches').select('*').eq('org_id', profile.org_id).order('created_at'),
       supabase.from('profiles').select('*').eq('org_id', profile.org_id).order('created_at'),
+      supabase.from('church_branches').select('*').order('name'),
     ]);
     setOrg(org); setOrgName(org?.name || '');
     setChurches(chs || []);
     setUsers(usrs || []);
+    setBranches(brs || []);
     setLoading(false);
   }
 
@@ -171,6 +214,11 @@ export default function AdminPage() {
   async function deleteChurch(id) {
     if (!window.confirm('Delete this church and all its data?')) return;
     await supabase.from('churches').delete().eq('id', id);
+    load();
+  }
+
+  async function toggleBranch(branch) {
+    await supabase.from('church_branches').update({ is_active: branch.is_active ? 0 : 1 }).eq('id', branch.id);
     load();
   }
 
@@ -203,7 +251,7 @@ export default function AdminPage() {
       <div className="max-w-5xl mx-auto p-6">
         {/* Tabs */}
         <div className="flex gap-1 mb-8 bg-[#0d1b2a] rounded-xl p-1 w-fit border border-[#1e3050]">
-          {['churches','operators','settings'].map(t => (
+          {['churches','branches','operators','settings'].map(t => (
             <button key={t} onClick={() => setTab(t)}
               className={`px-5 py-2 rounded-lg font-sans text-sm font-medium transition-colors capitalize ${tab === t ? 'bg-[#d4af37] text-[#0d1b2a]' : 'text-[#6a7a8a] hover:text-[#c8b89a]'}`}>
               {t}
@@ -290,6 +338,14 @@ export default function AdminPage() {
             <p className="text-[#4a5a6a] font-sans text-xs">
               To add a new operator, ask them to sign up at <span className="text-[#8a9aaa]">{window.location.origin}/login</span>, then assign them to a church here.
             </p>
+          </div>
+        )}
+
+        {tab === 'branches' && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between"><div><h2 className="text-[#c8b89a] font-sans font-semibold">{branches.length} Branch{branches.length !== 1 ? 'es' : ''}</h2><p className="text-[#5a6a7a] font-sans text-xs mt-1">Manage campuses and locations under your church organization.</p></div><button onClick={() => setBranchEditing('new')} className="bg-[#d4af37] hover:bg-[#c4a030] text-[#0d1b2a] font-sans font-semibold px-4 py-2 rounded-lg text-sm">+ Add branch</button></div>
+            {branchEditing === 'new' && <BranchForm churches={churches} onSave={() => { setBranchEditing(null); load(); }} onCancel={() => setBranchEditing(null)} />}
+            <div className="space-y-3">{branches.map(branch => { const parent = churches.find(church => church.id === branch.church_id); return branchEditing?.id === branch.id ? <BranchForm key={branch.id} churches={churches} initial={branch} onSave={() => { setBranchEditing(null); load(); }} onCancel={() => setBranchEditing(null)} /> : <div key={branch.id} className="bg-[#0d1b2a] border border-[#1e3050] rounded-xl p-5 flex items-center justify-between gap-4"><div><p className="text-[#f5ead6] font-sans font-semibold">{branch.name} {branch.code && <span className="text-[#5a6a7a] font-normal">· {branch.code}</span>}</p><p className="text-[#8191a2] font-sans text-xs mt-1">{parent?.name || 'Unknown church'}{branch.address ? ` · ${branch.address}` : ''}</p><p className={`font-sans text-xs mt-2 ${branch.is_active ? 'text-green-300' : 'text-red-300'}`}>{branch.is_active ? 'Active' : 'Inactive'}</p></div><div className="flex gap-2"><button onClick={() => setBranchEditing(branch)} className="border border-[#243444] text-[#6a7a8a] hover:text-[#c8b89a] font-sans text-xs px-3 py-1.5 rounded-lg">Edit</button><button onClick={() => toggleBranch(branch)} className="border border-[#243444] text-[#6a7a8a] hover:text-[#d4af37] font-sans text-xs px-3 py-1.5 rounded-lg">{branch.is_active ? 'Deactivate' : 'Activate'}</button></div></div>; })}{!branches.length && branchEditing !== 'new' && <div className="bg-[#0d1b2a] border border-[#1e3050] rounded-xl p-10 text-center text-[#5a6a7a] font-sans text-sm">No branches have been created yet.</div>}</div>
           </div>
         )}
 
