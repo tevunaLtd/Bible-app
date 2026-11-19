@@ -19,6 +19,7 @@ export default function CongregationPage() {
   const branchId = searchParams.get('branch');
   const [church,  setChurch]  = useState(null);
   const [verse,   setVerse]   = useState(null);
+  const [announcements, setAnnouncements] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error,   setError]   = useState('');
 
@@ -36,6 +37,14 @@ export default function CongregationPage() {
 
       if (chErr || !ch) { setError('Church not found.'); setLoading(false); return; }
       setChurch(ch);
+
+      const { data: noticeRows } = await supabase
+        .from('church_announcements')
+        .select('*')
+        .eq('church_id', ch.id)
+        .eq('status', 'published')
+        .order('publish_at', { ascending: false });
+      setAnnouncements((noticeRows || []).filter(item => branchId ? (!item.branch_id || item.branch_id === branchId) : !item.branch_id));
 
       async function refreshLiveSession() {
         // MySQL mode uses polling; it keeps remote congregation screens live
@@ -136,6 +145,22 @@ export default function CongregationPage() {
       </header>
 
       {/* Verse area */}
+      {announcements.length > 0 && (
+        <section className="px-6 pt-5" aria-label="Church announcements">
+          <div className="max-w-3xl mx-auto rounded-2xl border p-4 text-left" style={{ borderColor: gold + '55', background: gold + '0d' }}>
+            <p className="font-sans text-[10px] uppercase tracking-[0.25em] mb-3" style={{ color: gold }}>Announcements</p>
+            <div className="space-y-3">
+              {announcements.slice(0, 3).map(item => (
+                <article key={item.id} className="border-b last:border-0 pb-3 last:pb-0" style={{ borderColor: '#243444' }}>
+                  <h2 className="font-serif text-lg" style={{ color: textCol }}>{item.title}</h2>
+                  <p className="font-sans text-sm mt-1 whitespace-pre-wrap" style={{ color: muted }}>{item.body}</p>
+                </article>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
+
       <main className="flex-1 flex flex-col items-center justify-center px-6 py-12 text-center">
         {verse ? (
           <>
