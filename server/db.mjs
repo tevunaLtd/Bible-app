@@ -90,14 +90,14 @@ export async function initDatabase() {
   if (!Number(liveForeignKeysAfter[0]?.count)) await pool.query('ALTER TABLE live_sessions ADD CONSTRAINT fk_live_church FOREIGN KEY (church_id) REFERENCES churches(id) ON DELETE CASCADE');
   const defaults = {
     super_admin: ['platform.view', 'platform.manage_users', 'platform.manage_roles', 'organizations.manage', 'churches.manage', 'bible.operator', 'sermons.manage', 'archive.view', 'subscriptions.manage', 'platform.settings'],
-    org_admin: ['organizations.manage', 'churches.manage', 'bible.operator', 'sermons.manage', 'archive.view', 'members.view', 'members.manage'],
-    church_admin: ['churches.manage', 'bible.operator', 'sermons.manage', 'archive.view', 'branches.manage', 'branch.members.manage', 'members.view', 'members.manage'],
-    branch_admin: ['bible.operator', 'sermons.manage', 'archive.view', 'branches.manage', 'branch.members.manage', 'members.view', 'members.manage'],
+    org_admin: ['organizations.manage', 'churches.manage', 'bible.operator', 'sermons.manage', 'archive.view', 'members.view', 'members.manage', 'events.view', 'events.manage'],
+    church_admin: ['churches.manage', 'bible.operator', 'sermons.manage', 'archive.view', 'branches.manage', 'branch.members.manage', 'members.view', 'members.manage', 'events.view', 'events.manage'],
+    branch_admin: ['bible.operator', 'sermons.manage', 'archive.view', 'branches.manage', 'branch.members.manage', 'members.view', 'members.manage', 'events.view', 'events.manage'],
     operator: ['bible.operator', 'archive.view'],
     pastor: ['bible.operator', 'archive.view'],
     sermon_editor: ['sermons.manage', 'archive.view'],
     finance_admin: ['subscriptions.manage'],
-    event_manager: [],
+    event_manager: ['events.view', 'events.manage'],
     media_manager: [],
     church_member: [],
   };

@@ -29,6 +29,7 @@ import DashboardPage    from './pages/DashboardPage';
 import SuperAdminPage   from './pages/SuperAdminPage';
 import AccessControlPage from './pages/AccessControlPage';
 import MembersPage      from './pages/MembersPage';
+import EventsPage       from './pages/EventsPage';
 import CongregationPage from './pages/CongregationPage';
 import ProjectionPage   from './pages/ProjectionPage';
 import ShemaBrand       from './components/ShemaBrand';
@@ -86,6 +87,7 @@ function AppRoutes() {
       <Route path="/archive"  element={<ProtectedRoute><ArchivePage /></ProtectedRoute>} />
       <Route path="/songs"    element={<ProtectedRoute><SongsPage /></ProtectedRoute>} />
       <Route path="/members"  element={<ProtectedRoute><MembersPage /></ProtectedRoute>} />
+      <Route path="/events"   element={<ProtectedRoute><EventsPage /></ProtectedRoute>} />
       <Route path="/dashboard" element={<ProtectedRoute><DashboardPage /></ProtectedRoute>} />
       <Route path="/superadmin" element={<ProtectedRoute><SuperAdminRoute><SuperAdminPage /></SuperAdminRoute></ProtectedRoute>} />
       <Route path="/superadmin/access" element={<ProtectedRoute><SuperAdminRoute><AccessControlPage /></SuperAdminRoute></ProtectedRoute>} />
