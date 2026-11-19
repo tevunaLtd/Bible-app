@@ -130,6 +130,37 @@ CREATE TABLE IF NOT EXISTS church_memberships (
   CONSTRAINT fk_membership_branch FOREIGN KEY (branch_id) REFERENCES church_branches(id) ON DELETE SET NULL
 ) ENGINE=InnoDB;
 
+CREATE TABLE IF NOT EXISTS church_members (
+  id CHAR(36) PRIMARY KEY,
+  church_id CHAR(36) NOT NULL,
+  branch_id CHAR(36) NULL,
+  membership_number VARCHAR(64) NULL,
+  first_name VARCHAR(128) NOT NULL,
+  last_name VARCHAR(128) NOT NULL,
+  other_names VARCHAR(255) NULL,
+  gender VARCHAR(32) NULL,
+  date_of_birth DATE NULL,
+  phone VARCHAR(64) NULL,
+  email VARCHAR(255) NULL,
+  address TEXT NULL,
+  household_name VARCHAR(255) NULL,
+  emergency_contact_name VARCHAR(255) NULL,
+  emergency_contact_phone VARCHAR(64) NULL,
+  status VARCHAR(32) NOT NULL DEFAULT 'active',
+  join_date DATE NULL,
+  notes LONGTEXT NULL,
+  created_by CHAR(36) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_member_church FOREIGN KEY (church_id) REFERENCES churches(id) ON DELETE CASCADE,
+  CONSTRAINT fk_member_branch FOREIGN KEY (branch_id) REFERENCES church_branches(id) ON DELETE SET NULL,
+  CONSTRAINT fk_member_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL,
+  INDEX idx_members_church_status (church_id, status),
+  INDEX idx_members_branch_status (branch_id, status),
+  INDEX idx_members_name (last_name, first_name),
+  INDEX idx_members_email (email)
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS permissions (
   id CHAR(36) PRIMARY KEY,
   code VARCHAR(128) NOT NULL UNIQUE,
@@ -255,7 +286,9 @@ INSERT IGNORE INTO permissions (id, code, description) VALUES
   (UUID(), 'subscriptions.manage', 'View subscription plans and tenant billing'),
   (UUID(), 'platform.settings', 'Manage platform settings'),
   (UUID(), 'branches.manage', 'Manage assigned church branches'),
-  (UUID(), 'branch.members.manage', 'Assign users within a branch');
+  (UUID(), 'branch.members.manage', 'Assign users within a branch'),
+  (UUID(), 'members.view', 'View church member records'),
+  (UUID(), 'members.manage', 'Create and manage church member records');
 
 INSERT IGNORE INTO subscription_plans (id, code, name, description, price_minor, currency, billing_interval)
 VALUES

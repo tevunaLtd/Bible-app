@@ -47,7 +47,7 @@ export default function DashboardPage() {
       }
 
       const [members, churches, sermons, branches] = await Promise.all([
-        countRows('profiles', [['church_id', profile.church_id]]),
+        countRows('church_members', [['church_id', profile.church_id], ['status', 'active']]),
         countRows('churches', profile.org_id ? [['org_id', profile.org_id]] : []),
         countRows('sermons', [['church_id', profile.church_id]]),
         countRows('church_branches', [['church_id', profile.church_id], ['is_active', true]]),
@@ -83,6 +83,7 @@ export default function DashboardPage() {
         <div className="ml-auto flex items-center gap-4">
           <Link to="/operator" className="text-[#6a7a8a] hover:text-[#c8b89a] font-sans text-sm">Operator</Link>
           <Link to="/admin" className="text-[#6a7a8a] hover:text-[#c8b89a] font-sans text-sm">Admin</Link>
+          <Link to="/members" className="text-[#6a7a8a] hover:text-[#c8b89a] font-sans text-sm">Members</Link>
           <button onClick={signOut} className="text-[#6a7a8a] hover:text-red-400 font-sans text-sm">Sign out</button>
         </div>
       </header>
@@ -101,7 +102,7 @@ export default function DashboardPage() {
         )}
 
         <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <MetricCard label="Church members" value={metrics.members ?? unavailable} detail={metrics.members === null ? 'Not available in this mode' : 'Current church profiles'} />
+          <MetricCard label="Active members" value={metrics.members ?? unavailable} detail={metrics.members === null ? 'Not available in this mode' : 'Current member records'} />
           <MetricCard label="Churches" value={metrics.churches ?? unavailable} detail={metrics.churches === null ? 'Not available in this mode' : 'In your organization'} />
           <MetricCard label="Sermons" value={metrics.sermons ?? unavailable} detail={metrics.sermons === null ? 'Not available in this mode' : 'Recorded sermon sessions'} />
           <MetricCard label="Active branches" value={metrics.branches ?? unavailable} detail={metrics.branches === null ? 'Phase 2 migration pending' : 'Configured locations'} />
@@ -124,6 +125,7 @@ export default function DashboardPage() {
           </div>
           <Link to="/operator" className="bg-[#d4af37] hover:bg-[#c4a030] text-[#0d1b2a] font-sans font-semibold px-4 py-2 rounded-lg text-sm">Open operator</Link>
           <Link to="/admin" className="border border-[#243444] text-[#c8b89a] hover:text-[#f5ead6] font-sans px-4 py-2 rounded-lg text-sm">Manage church</Link>
+          <Link to="/members" className="border border-[#243444] text-[#c8b89a] hover:text-[#f5ead6] font-sans px-4 py-2 rounded-lg text-sm">Manage members</Link>
           <Link to="/archive" className="border border-[#243444] text-[#c8b89a] hover:text-[#f5ead6] font-sans px-4 py-2 rounded-lg text-sm">View sermons</Link>
         </section>
       </main>
