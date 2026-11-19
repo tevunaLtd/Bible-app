@@ -183,6 +183,26 @@ CREATE TABLE IF NOT EXISTS church_events (
   INDEX idx_events_status (status)
 ) ENGINE=InnoDB;
 
+CREATE TABLE IF NOT EXISTS church_announcements (
+  id CHAR(36) PRIMARY KEY,
+  church_id CHAR(36) NOT NULL,
+  branch_id CHAR(36) NULL,
+  title VARCHAR(255) NOT NULL,
+  body LONGTEXT NOT NULL,
+  status VARCHAR(32) NOT NULL DEFAULT 'draft',
+  publish_at DATETIME NULL,
+  expires_at DATETIME NULL,
+  created_by CHAR(36) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_announcement_church FOREIGN KEY (church_id) REFERENCES churches(id) ON DELETE CASCADE,
+  CONSTRAINT fk_announcement_branch FOREIGN KEY (branch_id) REFERENCES church_branches(id) ON DELETE SET NULL,
+  CONSTRAINT fk_announcement_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL,
+  INDEX idx_announcements_church_publish (church_id, publish_at),
+  INDEX idx_announcements_branch_publish (branch_id, publish_at),
+  INDEX idx_announcements_status (status)
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS permissions (
   id CHAR(36) PRIMARY KEY,
   code VARCHAR(128) NOT NULL UNIQUE,
@@ -312,7 +332,9 @@ INSERT IGNORE INTO permissions (id, code, description) VALUES
   (UUID(), 'members.view', 'View church member records'),
   (UUID(), 'members.manage', 'Create and manage church member records'),
   (UUID(), 'events.view', 'View church events'),
-  (UUID(), 'events.manage', 'Create and manage church events');
+  (UUID(), 'events.manage', 'Create and manage church events'),
+  (UUID(), 'announcements.view', 'View church announcements'),
+  (UUID(), 'announcements.manage', 'Create and manage church announcements');
 
 INSERT IGNORE INTO subscription_plans (id, code, name, description, price_minor, currency, billing_interval)
 VALUES

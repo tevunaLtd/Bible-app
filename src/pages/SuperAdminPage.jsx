@@ -301,6 +301,7 @@ export default function SuperAdminPage() {
           <Link to="/dashboard" className="text-[#8191a2] hover:text-[#f5ead6] font-sans text-sm">Dashboard</Link>
           <Link to="/members" className="text-[#8191a2] hover:text-[#f5ead6] font-sans text-sm">Members</Link>
           <Link to="/events" className="text-[#8191a2] hover:text-[#f5ead6] font-sans text-sm">Events</Link>
+          <Link to="/announcements" className="text-[#8191a2] hover:text-[#f5ead6] font-sans text-sm">Announcements</Link>
           <Link to="/operator" className="text-[#8191a2] hover:text-[#f5ead6] font-sans text-sm">Operator</Link>
           <Link to="/superadmin/access" className="text-[#d4af37] hover:text-[#f5ead6] font-sans text-sm">Access control</Link>
           <button onClick={() => load({ silent: true })} disabled={refreshing} className="text-[#8191a2] hover:text-[#d4af37] font-sans text-sm">{refreshing ? 'Refreshing…' : '↻ Refresh'}</button>

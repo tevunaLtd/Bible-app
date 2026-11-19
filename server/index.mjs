@@ -23,6 +23,7 @@ const TABLE_COLUMNS = {
   church_memberships: ['id', 'church_id', 'user_id', 'branch_id', 'membership_role', 'status', 'joined_at'],
   church_members: ['id', 'church_id', 'branch_id', 'membership_number', 'first_name', 'last_name', 'other_names', 'gender', 'date_of_birth', 'phone', 'email', 'address', 'household_name', 'emergency_contact_name', 'emergency_contact_phone', 'status', 'join_date', 'notes', 'created_by', 'created_at', 'updated_at'],
   church_events: ['id', 'church_id', 'branch_id', 'title', 'description', 'event_type', 'starts_at', 'ends_at', 'location', 'status', 'created_by', 'created_at', 'updated_at'],
+  church_announcements: ['id', 'church_id', 'branch_id', 'title', 'body', 'status', 'publish_at', 'expires_at', 'created_by', 'created_at', 'updated_at'],
   permissions: ['id', 'code', 'description'],
   role_permissions: ['role_name', 'permission_id'],
   user_permissions: ['user_id', 'permission_id', 'effect', 'created_at'],
@@ -50,6 +51,7 @@ function permissionFor(table, operation, user) {
   if (table === 'church_memberships') return operation === 'select' ? null : (user.role === 'branch_admin' ? 'branch.members.manage' : 'churches.manage');
   if (table === 'church_members') return operation === 'select' ? 'members.view' : 'members.manage';
   if (table === 'church_events') return operation === 'select' ? 'events.view' : 'events.manage';
+  if (table === 'church_announcements') return operation === 'select' ? 'announcements.view' : 'announcements.manage';
   if (table === 'churches') return operation === 'select' ? null : 'churches.manage';
   if (['live_sessions'].includes(table)) return 'bible.operator';
   if (['sermons', 'sermon_verses'].includes(table)) return operation === 'select' ? 'archive.view' : 'sermons.manage';
@@ -158,6 +160,14 @@ function scopeFor(table, user, method) {
     if (['branch_admin', 'event_manager'].includes(user.role) && user.branch_ids?.length) {
       return { sql: '`branch_id` IN (' + user.branch_ids.map(() => '?').join(', ') + ')', params: user.branch_ids };
     }
+    if (user.role === 'org_admin') return { sql: '`church_id` IN (SELECT id FROM churches WHERE org_id = ?)', params: [user.org_id] };
+    return user.church_id
+      ? { sql: '`church_id` = ?', params: [user.church_id] }
+      : { sql: '1=0', params: [] };
+  }
+  if (table === 'church_announcements') {
+    if (!user.org_id) return { sql: '1=0', params: [] };
+    if (user.role === 'branch_admin' && user.branch_ids?.length) return { sql: '`branch_id` IN (' + user.branch_ids.map(() => '?').join(', ') + ')', params: user.branch_ids };
     if (user.role === 'org_admin') return { sql: '`church_id` IN (SELECT id FROM churches WHERE org_id = ?)', params: [user.org_id] };
     return user.church_id
       ? { sql: '`church_id` = ?', params: [user.church_id] }
@@ -297,6 +307,28 @@ async function validateEventPayload(row, fallbackChurchId = null, user = null) {
   }
 }
 
+const ANNOUNCEMENT_STATUSES = new Set(['draft', 'published', 'archived']);
+
+async function validateAnnouncementPayload(row, fallbackChurchId = null, user = null) {
+  const churchId = row.church_id || fallbackChurchId;
+  if (!churchId) throw Object.assign(new Error('A church is required for every announcement'), { status: 400 });
+  if (!row.title || !String(row.title).trim()) throw Object.assign(new Error('An announcement title is required'), { status: 400 });
+  if (!row.body || !String(row.body).trim()) throw Object.assign(new Error('Announcement content is required'), { status: 400 });
+  if (row.status !== undefined && row.status !== null && !ANNOUNCEMENT_STATUSES.has(String(row.status))) throw Object.assign(new Error('Invalid announcement status'), { status: 400 });
+  if (user?.role === 'org_admin') {
+    const [churchRows] = await db().execute('SELECT id FROM churches WHERE id = ? AND org_id = ? LIMIT 1', [churchId, user.org_id]);
+    if (!churchRows[0]) throw Object.assign(new Error('The selected church is outside your organization'), { status: 403 });
+  } else if (user?.role === 'branch_admin' && user.branch_ids?.length) {
+    if (!row.branch_id || !user.branch_ids.includes(row.branch_id)) throw Object.assign(new Error('This announcement must be assigned to one of your branches'), { status: 403 });
+  } else if (user?.role !== 'super_admin' && user?.church_id !== churchId) {
+    throw Object.assign(new Error('The selected church is outside your access scope'), { status: 403 });
+  }
+  if (row.branch_id) {
+    const [branchRows] = await db().execute('SELECT id FROM church_branches WHERE id = ? AND church_id = ? LIMIT 1', [row.branch_id, churchId]);
+    if (!branchRows[0]) throw Object.assign(new Error('The selected branch does not belong to this church'), { status: 400 });
+  }
+}
+
 async function insertRows(req, table, body) {
   const scope = scopeFor(table, req.user, 'insert');
   if (scope.sql === '1=0') throw Object.assign(new Error('You cannot insert into this scope'), { status: 403 });
@@ -312,6 +344,10 @@ async function insertRows(req, table, body) {
     }
     if (table === 'church_events') {
       await validateEventPayload(row, null, req.user);
+      row.created_by = req.user.id;
+    }
+    if (table === 'church_announcements') {
+      await validateAnnouncementPayload(row, null, req.user);
       row.created_by = req.user.id;
     }
     const keys = Object.keys(row).filter(key => TABLE_COLUMNS[table].includes(key));
@@ -346,7 +382,16 @@ async function updateRows(req, table, body) {
     }
     await validateEventPayload({ ...existingEvent, ...payload }, existingEvent.church_id || null, req.user);
   }
-  const keys = Object.keys(payload).filter(key => TABLE_COLUMNS[table].includes(key) && key !== 'id' && !(['church_members', 'church_events'].includes(table) && key === 'created_by'));
+  if (table === 'church_announcements') {
+    const idFilter = (body.filters || []).find(filter => filter.column === 'id' && filter.operator === 'eq');
+    let existingAnnouncement = {};
+    if (idFilter) {
+      const [announcementRows] = await db().execute('SELECT church_id, branch_id, title, body, status FROM church_announcements WHERE id = ? LIMIT 1', [idFilter.value]);
+      existingAnnouncement = announcementRows[0] || {};
+    }
+    await validateAnnouncementPayload({ ...existingAnnouncement, ...payload }, existingAnnouncement.church_id || null, req.user);
+  }
+  const keys = Object.keys(payload).filter(key => TABLE_COLUMNS[table].includes(key) && key !== 'id' && !(['church_members', 'church_events', 'church_announcements'].includes(table) && key === 'created_by'));
   if (!keys.length) return [];
   const values = keys.map(key => jsonValue(payload[key]));
   const [result] = await db().execute(`UPDATE \`${table}\` SET ${keys.map(key => `\`${key}\` = ?`).join(', ')}${where.sql}`, [...values, ...where.params]);

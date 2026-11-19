@@ -35,7 +35,7 @@ async function countRows(table, filters = []) {
 export default function DashboardPage() {
   const { profile, church, isLocalMode, signOut } = useAuth();
   const [loading, setLoading] = useState(true);
-  const [metrics, setMetrics] = useState({ members: null, churches: null, sermons: null, branches: null, events: null });
+  const [metrics, setMetrics] = useState({ members: null, churches: null, sermons: null, branches: null, events: null, announcements: null });
 
   useEffect(() => {
     let alive = true;
@@ -46,15 +46,16 @@ export default function DashboardPage() {
         return;
       }
 
-      const [members, churches, sermons, branches, events] = await Promise.all([
+      const [members, churches, sermons, branches, events, announcements] = await Promise.all([
         countRows('church_members', [['church_id', profile.church_id], ['status', 'active']]),
         countRows('churches', profile.org_id ? [['org_id', profile.org_id]] : []),
         countRows('sermons', [['church_id', profile.church_id]]),
         countRows('church_branches', [['church_id', profile.church_id], ['is_active', true]]),
         countRows('church_events', [['church_id', profile.church_id], ['status', 'scheduled']]),
+        countRows('church_announcements', [['church_id', profile.church_id], ['status', 'published']]),
       ]);
       if (alive) {
-        setMetrics({ members, churches, sermons, branches, events });
+        setMetrics({ members, churches, sermons, branches, events, announcements });
         setLoading(false);
       }
     }
@@ -86,6 +87,7 @@ export default function DashboardPage() {
           <Link to="/admin" className="text-[#6a7a8a] hover:text-[#c8b89a] font-sans text-sm">Admin</Link>
           <Link to="/members" className="text-[#6a7a8a] hover:text-[#c8b89a] font-sans text-sm">Members</Link>
           <Link to="/events" className="text-[#6a7a8a] hover:text-[#c8b89a] font-sans text-sm">Events</Link>
+          <Link to="/announcements" className="text-[#6a7a8a] hover:text-[#c8b89a] font-sans text-sm">Announcements</Link>
           <button onClick={signOut} className="text-[#6a7a8a] hover:text-red-400 font-sans text-sm">Sign out</button>
         </div>
       </header>
@@ -115,7 +117,7 @@ export default function DashboardPage() {
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <MetricCard label="Review queue" value={unavailable} detail="Sermon workflow arrives in Phase 3" tone="muted" />
             <MetricCard label="Scheduled events" value={metrics.events ?? unavailable} detail={metrics.events === null ? 'Not available in this mode' : 'Upcoming church events'} />
-            <MetricCard label="Announcements" value={unavailable} detail="Notifications module arrives in Phase 4" tone="muted" />
+            <MetricCard label="Published notices" value={metrics.announcements ?? unavailable} detail={metrics.announcements === null ? 'Not available in this mode' : 'Current church announcements'} />
             <MetricCard label="Payment activity" value={unavailable} detail="Verified billing backend not configured" tone="muted" />
           </div>
         </section>
@@ -129,6 +131,7 @@ export default function DashboardPage() {
           <Link to="/admin" className="border border-[#243444] text-[#c8b89a] hover:text-[#f5ead6] font-sans px-4 py-2 rounded-lg text-sm">Manage church</Link>
           <Link to="/members" className="border border-[#243444] text-[#c8b89a] hover:text-[#f5ead6] font-sans px-4 py-2 rounded-lg text-sm">Manage members</Link>
           <Link to="/events" className="border border-[#243444] text-[#c8b89a] hover:text-[#f5ead6] font-sans px-4 py-2 rounded-lg text-sm">Manage events</Link>
+          <Link to="/announcements" className="border border-[#243444] text-[#c8b89a] hover:text-[#f5ead6] font-sans px-4 py-2 rounded-lg text-sm">Announcements</Link>
           <Link to="/archive" className="border border-[#243444] text-[#c8b89a] hover:text-[#f5ead6] font-sans px-4 py-2 rounded-lg text-sm">View sermons</Link>
         </section>
       </main>
