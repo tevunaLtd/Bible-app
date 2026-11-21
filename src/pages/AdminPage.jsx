@@ -268,6 +268,7 @@ export default function AdminPage() {
           <Link to="/members" className="text-[#6a7a8a] hover:text-[#c8b89a] font-sans text-sm transition-colors">Members</Link>
           <Link to="/events" className="text-[#6a7a8a] hover:text-[#c8b89a] font-sans text-sm transition-colors">Events</Link>
           <Link to="/announcements" className="text-[#6a7a8a] hover:text-[#c8b89a] font-sans text-sm transition-colors">Announcements</Link>
+          <Link to="/sermon-review" className="text-[#6a7a8a] hover:text-[#c8b89a] font-sans text-sm transition-colors">Sermon review</Link>
           {profile?.role === 'super_admin' && <Link to="/superadmin" className="text-[#d4af37] hover:text-[#f5ead6] font-sans text-sm transition-colors">Super Admin</Link>}
           <Link to="/archive"  className="text-[#6a7a8a] hover:text-[#c8b89a] font-sans text-sm transition-colors">Archive</Link>
           <button onClick={signOut} className="text-[#6a7a8a] hover:text-red-400 font-sans text-sm transition-colors">Sign out</button>

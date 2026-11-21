@@ -81,10 +81,16 @@ CREATE TABLE IF NOT EXISTS sermons (
   preacher VARCHAR(255) NULL,
   sermon_date DATE NOT NULL,
   notes LONGTEXT NULL,
+  status VARCHAR(32) NOT NULL DEFAULT 'draft',
+  reviewed_by CHAR(36) NULL,
+  reviewed_at DATETIME NULL,
+  published_at DATETIME NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_sermon_church FOREIGN KEY (church_id) REFERENCES churches(id) ON DELETE CASCADE,
   CONSTRAINT fk_sermon_branch FOREIGN KEY (branch_id) REFERENCES church_branches(id) ON DELETE SET NULL,
-  INDEX idx_sermons_church_date (church_id, sermon_date, created_at)
+  CONSTRAINT fk_sermon_reviewer FOREIGN KEY (reviewed_by) REFERENCES users(id) ON DELETE SET NULL,
+  INDEX idx_sermons_church_date (church_id, sermon_date, created_at),
+  INDEX idx_sermons_status (status, published_at)
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS sermon_verses (
@@ -325,6 +331,7 @@ INSERT IGNORE INTO permissions (id, code, description) VALUES
   (UUID(), 'bible.operator', 'Operate live Bible and sermon display'),
   (UUID(), 'sermons.manage', 'Create and manage sermon sessions'),
   (UUID(), 'archive.view', 'View and export sermon archive'),
+  (UUID(), 'sermons.review', 'Review and publish sermon records'),
   (UUID(), 'subscriptions.manage', 'View subscription plans and tenant billing'),
   (UUID(), 'platform.settings', 'Manage platform settings'),
   (UUID(), 'branches.manage', 'Manage assigned church branches'),

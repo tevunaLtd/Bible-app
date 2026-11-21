@@ -133,6 +133,7 @@ export default function DashboardPage() {
           <Link to="/events" className="border border-[#243444] text-[#c8b89a] hover:text-[#f5ead6] font-sans px-4 py-2 rounded-lg text-sm">Manage events</Link>
           <Link to="/announcements" className="border border-[#243444] text-[#c8b89a] hover:text-[#f5ead6] font-sans px-4 py-2 rounded-lg text-sm">Announcements</Link>
           <Link to="/archive" className="border border-[#243444] text-[#c8b89a] hover:text-[#f5ead6] font-sans px-4 py-2 rounded-lg text-sm">View sermons</Link>
+          <Link to="/sermon-review" className="border border-[#243444] text-[#c8b89a] hover:text-[#f5ead6] font-sans px-4 py-2 rounded-lg text-sm">Review sermons</Link>
         </section>
       </main>
     </div>

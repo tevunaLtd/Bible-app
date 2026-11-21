@@ -17,7 +17,7 @@ const TABLE_COLUMNS = {
   churches: ['id', 'org_id', 'name', 'slug', 'logo_url', 'primary_color', 'bg_color', 'text_color', 'default_translation', 'anthropic_key', 'apibible_key', 'platform_status', 'suspended_at', 'suspended_by', 'created_at'],
   profiles: ['id', 'org_id', 'church_id', 'role', 'full_name', 'created_at'],
   live_sessions: ['id', 'church_id', 'branch_id', 'verse_text', 'verse_reference', 'translation_name', 'verses', 'is_cleared', 'updated_at'],
-  sermons: ['id', 'church_id', 'branch_id', 'title', 'preacher', 'sermon_date', 'notes', 'created_at'],
+  sermons: ['id', 'church_id', 'branch_id', 'title', 'preacher', 'sermon_date', 'notes', 'status', 'reviewed_by', 'reviewed_at', 'published_at', 'created_at'],
   sermon_verses: ['id', 'sermon_id', 'reference', 'book', 'chapter', 'verse_start', 'verse_end', 'verse_text', 'verses', 'translation_name', 'displayed_at'],
   church_branches: ['id', 'church_id', 'name', 'code', 'address', 'phone', 'is_active', 'created_at'],
   church_memberships: ['id', 'church_id', 'user_id', 'branch_id', 'membership_role', 'status', 'joined_at'],
@@ -289,6 +289,15 @@ async function validateMemberPayload(row, fallbackChurchId = null, user = null) 
 
 const EVENT_STATUSES = new Set(['draft', 'scheduled', 'completed', 'cancelled']);
 const EVENT_TYPES = new Set(['service', 'meeting', 'outreach', 'conference', 'other']);
+const SERMON_STATUSES = new Set(['draft', 'in_review', 'published', 'archived']);
+
+async function validateSermonPayload(row, user) {
+  const status = String(row.status || 'draft');
+  if (!SERMON_STATUSES.has(status)) throw Object.assign(new Error('Invalid sermon status'), { status: 400 });
+  if (status !== 'draft' && !(await hasPermission(user, 'sermons.review'))) {
+    throw Object.assign(new Error('Permission required: sermons.review'), { status: 403 });
+  }
+}
 
 async function validateEventPayload(row, fallbackChurchId = null, user = null) {
   const churchId = row.church_id || fallbackChurchId;
@@ -344,6 +353,15 @@ async function insertRows(req, table, body) {
     const row = { ...input };
     if (!row.id && TABLE_COLUMNS[table].includes('id')) row.id = newId();
     if (table === 'sermons' && !row.sermon_date) row.sermon_date = new Date().toISOString().slice(0, 10);
+    if (table === 'sermons') {
+      row.status = row.status || 'draft';
+      await validateSermonPayload(row, req.user);
+      if (row.status !== 'draft') {
+        row.reviewed_by = req.user.id;
+        row.reviewed_at = new Date().toISOString().slice(0, 19).replace('T', ' ');
+        if (row.status === 'published') row.published_at = row.published_at || row.reviewed_at;
+      }
+    }
     if (table === 'church_members') {
       await validateMemberPayload(row, null, req.user);
       row.created_by = req.user.id;
@@ -369,7 +387,17 @@ async function updateRows(req, table, body) {
   const scope = scopeFor(table, req.user, 'update');
   const { clauses, params } = filtersFor(body, table);
   const where = appendWhere(clauses, params, scope);
-  const payload = body.payload || {};
+  const payload = { ...(body.payload || {}) };
+  if (table === 'sermons' && payload.status !== undefined) {
+    await validateSermonPayload(payload, req.user);
+    if (payload.status !== 'draft') {
+      payload.reviewed_by = req.user.id;
+      payload.reviewed_at = new Date().toISOString().slice(0, 19).replace('T', ' ');
+      if (payload.status === 'published') payload.published_at = payload.published_at || payload.reviewed_at;
+    } else {
+      payload.published_at = null;
+    }
+  }
   if (table === 'church_members') {
     const idFilter = (body.filters || []).find(filter => filter.column === 'id' && filter.operator === 'eq');
     let existingMember = {};

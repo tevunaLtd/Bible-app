@@ -68,6 +68,7 @@ export default function ArchivePage() {
         <div className="ml-auto flex items-center gap-4">
           <Link to="/operator" className="text-[#6a7a8a] hover:text-[#c8b89a] font-sans text-sm transition-colors">← Operator</Link>
           <Link to="/admin"    className="text-[#6a7a8a] hover:text-[#c8b89a] font-sans text-sm transition-colors">Admin</Link>
+          <Link to="/sermon-review" className="text-[#6a7a8a] hover:text-[#c8b89a] font-sans text-sm transition-colors">Review</Link>
           <button onClick={signOut} className="text-[#6a7a8a] hover:text-red-400 font-sans text-sm transition-colors">Sign out</button>
         </div>
       </header>
@@ -96,7 +97,7 @@ export default function ArchivePage() {
                     <span className="text-[#4a5a6a] font-sans text-xs">
                       {new Date(s.sermon_date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}
                     </span>
-                    <span className="text-[#3a4a5a] font-sans text-xs">{count} verse{count !== 1 ? 's' : ''}</span>
+                    <span className="text-[#3a4a5a] font-sans text-xs">{count} verse{count !== 1 ? 's' : ''} · {String(s.status || 'draft').replaceAll('_', ' ')}</span>
                   </div>
                   {s.preacher && <p className="text-[#3a4a5a] font-sans text-xs mt-0.5">{s.preacher}</p>}
                 </div>
