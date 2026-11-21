@@ -21,6 +21,7 @@ export default function CongregationPage() {
   const [verse,   setVerse]   = useState(null);
   const [announcements, setAnnouncements] = useState([]);
   const [events, setEvents] = useState([]);
+  const [sermons, setSermons] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error,   setError]   = useState('');
 
@@ -55,6 +56,15 @@ export default function CongregationPage() {
         .order('starts_at', { ascending: true })
         .limit(5);
       setEvents((eventRows || []).filter(item => branchId ? (!item.branch_id || item.branch_id === branchId) : !item.branch_id));
+
+      const { data: sermonRows } = await supabase
+        .from('sermons')
+        .select('*')
+        .eq('church_id', ch.id)
+        .eq('status', 'published')
+        .order('sermon_date', { ascending: false })
+        .limit(5);
+      setSermons((sermonRows || []).filter(item => branchId ? (!item.branch_id || item.branch_id === branchId) : !item.branch_id));
 
       async function refreshLiveSession() {
         // MySQL mode uses polling; it keeps remote congregation screens live
@@ -186,6 +196,22 @@ export default function CongregationPage() {
                   </article>
                 );
               })}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {sermons.length > 0 && (
+        <section className="px-6 pt-5" aria-label="Published sermons">
+          <div className="max-w-3xl mx-auto rounded-2xl border p-4 text-left" style={{ borderColor: '#243444', background: '#0d1b2a' }}>
+            <p className="font-sans text-[10px] uppercase tracking-[0.25em] mb-3" style={{ color: gold }}>Recent sermons</p>
+            <div className="space-y-2">
+              {sermons.slice(0, 4).map(item => (
+                <article key={item.id} className="flex items-center justify-between gap-4 border-b last:border-0 pb-2 last:pb-0" style={{ borderColor: '#243444' }}>
+                  <div><h2 className="font-sans font-semibold" style={{ color: textCol }}>{item.title}</h2><p className="font-sans text-xs mt-1" style={{ color: muted }}>{item.preacher || 'Church sermon'}</p></div>
+                  <span className="font-sans text-xs shrink-0" style={{ color: gold }}>{new Date(`${item.sermon_date}T00:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</span>
+                </article>
+              ))}
             </div>
           </div>
         </section>

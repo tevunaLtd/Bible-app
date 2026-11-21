@@ -36,7 +36,7 @@ const TABLE_COLUMNS = {
   platform_activity_logs: ['id', 'actor_id', 'action', 'entity_type', 'entity_id', 'metadata_json', 'created_at'],
 };
 
-const PUBLIC_READ_TABLES = new Set(['churches', 'live_sessions', 'church_announcements', 'church_events']);
+const PUBLIC_READ_TABLES = new Set(['churches', 'live_sessions', 'church_announcements', 'church_events', 'sermons']);
 const ADMIN_ROLES = new Set(['super_admin', 'org_admin', 'church_admin']);
 const VALID_ROLES = new Set(['super_admin', 'org_admin', 'church_admin', 'branch_admin', 'operator', 'pastor', 'sermon_editor', 'finance_admin', 'event_manager', 'media_manager', 'church_member']);
 
@@ -120,6 +120,9 @@ function scopeFor(table, user, method) {
     }
     if (method === 'select' && table === 'church_events') {
       return { sql: "`status` = 'scheduled' AND `starts_at` >= NOW()", params: [] };
+    }
+    if (method === 'select' && table === 'sermons') {
+      return { sql: "`status` = 'published'", params: [] };
     }
     if (method === 'select' && PUBLIC_READ_TABLES.has(table)) return { sql: '1=1', params: [] };
     throw Object.assign(new Error('Authentication required'), { status: 401 });
