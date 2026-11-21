@@ -20,6 +20,7 @@ export default function CongregationPage() {
   const [church,  setChurch]  = useState(null);
   const [verse,   setVerse]   = useState(null);
   const [announcements, setAnnouncements] = useState([]);
+  const [events, setEvents] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error,   setError]   = useState('');
 
@@ -45,6 +46,15 @@ export default function CongregationPage() {
         .eq('status', 'published')
         .order('publish_at', { ascending: false });
       setAnnouncements((noticeRows || []).filter(item => branchId ? (!item.branch_id || item.branch_id === branchId) : !item.branch_id));
+
+      const { data: eventRows } = await supabase
+        .from('church_events')
+        .select('*')
+        .eq('church_id', ch.id)
+        .eq('status', 'scheduled')
+        .order('starts_at', { ascending: true })
+        .limit(5);
+      setEvents((eventRows || []).filter(item => branchId ? (!item.branch_id || item.branch_id === branchId) : !item.branch_id));
 
       async function refreshLiveSession() {
         // MySQL mode uses polling; it keeps remote congregation screens live
@@ -156,6 +166,26 @@ export default function CongregationPage() {
                   <p className="font-sans text-sm mt-1 whitespace-pre-wrap" style={{ color: muted }}>{item.body}</p>
                 </article>
               ))}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {events.length > 0 && (
+        <section className="px-6 pt-5" aria-label="Upcoming church events">
+          <div className="max-w-3xl mx-auto rounded-2xl border p-4 text-left" style={{ borderColor: '#243444', background: '#0d1b2a' }}>
+            <p className="font-sans text-[10px] uppercase tracking-[0.25em] mb-3" style={{ color: gold }}>Upcoming events</p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {events.slice(0, 4).map(item => {
+                const start = new Date(String(item.starts_at).replace(' ', 'T'));
+                return (
+                  <article key={item.id} className="rounded-xl border p-3" style={{ borderColor: '#243444' }}>
+                    <h2 className="font-sans font-semibold" style={{ color: textCol }}>{item.title}</h2>
+                    <p className="font-sans text-xs mt-1" style={{ color: gold }}>{Number.isNaN(start.getTime()) ? item.starts_at : start.toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</p>
+                    <p className="font-sans text-xs mt-1" style={{ color: muted }}>{item.location || 'Church location'}{item.branch_id ? ' · Branch event' : ' · Whole church'}</p>
+                  </article>
+                );
+              })}
             </div>
           </div>
         </section>
