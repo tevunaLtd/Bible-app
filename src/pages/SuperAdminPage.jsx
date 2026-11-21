@@ -44,6 +44,14 @@ function dateTimeLabel(value) {
   return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 }
 
+function dateTimeInput(value) {
+  return value ? String(value).replace(' ', 'T').slice(0, 16) : '';
+}
+
+function databaseDateTime(value) {
+  return value ? `${value.replace('T', ' ')}:00` : null;
+}
+
 function slugify(value) {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 }
@@ -121,6 +129,9 @@ export default function SuperAdminPage() {
   const [orgForm, setOrgForm] = useState({ name: '', slug: '' });
   const [savingOrg, setSavingOrg] = useState(false);
   const [savingSetting, setSavingSetting] = useState(false);
+  const [savingSubscription, setSavingSubscription] = useState(false);
+  const [subscriptionChurchId, setSubscriptionChurchId] = useState(null);
+  const [subscriptionDraft, setSubscriptionDraft] = useState({ plan_id: '', status: 'trialing', current_period_start: '', current_period_end: '' });
   const [settingsReady, setSettingsReady] = useState(false);
   const [settings, setSettings] = useState({ subscription_enforcement_enabled: false });
   const [data, setData] = useState({
@@ -283,6 +294,38 @@ export default function SuperAdminPage() {
     setSavingSetting(false);
   }
 
+  function openSubscription(church) {
+    const current = data.subscriptions.find(item => item.church_id === church.id);
+    setSubscriptionChurchId(church.id);
+    setSubscriptionDraft({
+      plan_id: current?.plan_id || data.plans.find(plan => plan.is_active)?.id || data.plans[0]?.id || '',
+      status: current?.status || 'trialing',
+      current_period_start: dateTimeInput(current?.current_period_start),
+      current_period_end: dateTimeInput(current?.current_period_end),
+    });
+  }
+
+  async function saveSubscription(event) {
+    event.preventDefault();
+    if (!subscriptionChurchId || !subscriptionDraft.plan_id) return showNotice('error', 'Choose a plan before saving.');
+    setSavingSubscription(true);
+    const current = data.subscriptions.find(item => item.church_id === subscriptionChurchId);
+    const payload = {
+      church_id: subscriptionChurchId,
+      plan_id: subscriptionDraft.plan_id,
+      status: subscriptionDraft.status,
+      current_period_start: databaseDateTime(subscriptionDraft.current_period_start),
+      current_period_end: databaseDateTime(subscriptionDraft.current_period_end),
+      provider: current?.provider || 'manual',
+    };
+    const result = current
+      ? await supabase.from('church_subscriptions').update(payload).eq('id', current.id)
+      : await supabase.from('church_subscriptions').insert({ ...payload, id: crypto.randomUUID() });
+    if (result.error) showNotice('error', result.error.message);
+    else { showNotice('success', 'Church subscription record saved. Enforcement remains unchanged.'); setSubscriptionChurchId(null); load({ silent: true }); }
+    setSavingSubscription(false);
+  }
+
   if (loading) return <div className="min-h-screen bg-[#07111b] flex flex-col items-center justify-center gap-3"><ShemaBrand size="md" /><span className="text-[#d4af37] font-serif text-xl animate-pulse">Loading platform command centre…</span></div>;
 
   const maxGrowth = Math.max(1, ...growth.map(item => item.count));
@@ -393,8 +436,9 @@ export default function SuperAdminPage() {
           <div className="space-y-6">
             <SectionTitle eyebrow="Revenue operations" title="Subscriptions and entitlements"><button onClick={() => setTab('settings')} className="text-[#d4af37] font-sans text-xs hover:underline">Global controls →</button></SectionTitle>
             {!tableReady.subscriptions && <div className="border border-amber-900 bg-amber-950/30 rounded-xl px-5 py-4 text-amber-200 font-sans text-sm">Subscription tables are not available in this Supabase project yet. Apply the CHMS foundation migration first. No church access is being blocked.</div>}
+            {subscriptionChurchId && <form onSubmit={saveSubscription} className={`${CARD} p-6 space-y-4`}><div className="flex items-start justify-between gap-4"><div><p className="text-[#d4af37] font-sans text-[10px] uppercase tracking-wider">Manual entitlement record</p><h3 className="font-serif text-2xl mt-1">Assign a plan</h3><p className="text-[#718397] font-sans text-xs mt-2">This records billing state only. It does not activate payment processing or block church access.</p></div><button type="button" onClick={() => setSubscriptionChurchId(null)} className="text-[#8191a2] font-sans text-xs">Close</button></div><div className="grid gap-4 md:grid-cols-4"><div><label className="block text-[#c8b89a] font-sans text-xs mb-1">Church</label><div className="bg-[#152333] border border-[#243444] rounded-lg px-3 py-2.5 text-[#f5ead6] font-sans text-sm">{data.churches.find(church => church.id === subscriptionChurchId)?.name || 'Selected church'}</div></div><label className="block text-[#c8b89a] font-sans text-xs">Plan<select className={`${INPUT} mt-1`} value={subscriptionDraft.plan_id} onChange={event => setSubscriptionDraft({ ...subscriptionDraft, plan_id: event.target.value })} required>{data.plans.map(plan => <option key={plan.id} value={plan.id}>{plan.name} · {money(plan.price_minor, plan.currency)}</option>)}</select></label><label className="block text-[#c8b89a] font-sans text-xs">Status<select className={`${INPUT} mt-1`} value={subscriptionDraft.status} onChange={event => setSubscriptionDraft({ ...subscriptionDraft, status: event.target.value })}>{['incomplete', 'trialing', 'active', 'past_due', 'cancelled', 'expired'].map(status => <option key={status} value={status}>{status.replaceAll('_', ' ')}</option>)}</select></label><div className="flex items-end"><button disabled={savingSubscription} className="w-full bg-[#d4af37] text-[#07111b] rounded-lg px-5 py-2.5 font-sans font-semibold text-sm disabled:opacity-50">{savingSubscription ? 'Saving…' : 'Save subscription'}</button></div></div><div className="grid gap-4 md:grid-cols-2"><label className="block text-[#c8b89a] font-sans text-xs">Period starts<input type="datetime-local" className={`${INPUT} mt-1`} value={subscriptionDraft.current_period_start} onChange={event => setSubscriptionDraft({ ...subscriptionDraft, current_period_start: event.target.value })} /></label><label className="block text-[#c8b89a] font-sans text-xs">Period ends<input type="datetime-local" className={`${INPUT} mt-1`} value={subscriptionDraft.current_period_end} onChange={event => setSubscriptionDraft({ ...subscriptionDraft, current_period_end: event.target.value })} /></label></div></form>}
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"><Kpi label="Active / trialing" value={tableReady.subscriptions ? stats.activeSubscriptions.length : '—'} detail="Current subscription records" icon="◉" /><Kpi label="Past due" value={tableReady.subscriptions ? stats.pastDue.length : '—'} detail="Needs billing attention" icon="!" tone="muted" /><Kpi label="Configured plans" value={tableReady.subscriptions ? data.plans.length : '—'} detail="Provider-independent catalog" icon="▦" /><Kpi label="Enforcement" value={enforcementLabel} detail="No route enforcement yet" icon="⚙" tone="muted" /></div>
-            <div className="grid gap-5 xl:grid-cols-2"><div className={`${CARD} p-6`}><SectionTitle eyebrow="Catalog" title="Plans"><div className="text-[#5a6a7a] font-sans text-xs">Readiness view</div></SectionTitle>{data.plans.length ? <div className="space-y-3">{data.plans.map(plan => <div key={plan.id} className="flex items-center gap-4 border-b border-[#15283a] pb-3"><div className="w-9 h-9 rounded-lg bg-[#1d3043] text-[#d4af37] flex items-center justify-center">▦</div><div className="mr-auto"><p className="text-[#f5ead6] font-sans text-sm">{plan.name}</p><p className="text-[#5a6a7a] font-sans text-xs">{plan.code} · {plan.billing_interval}</p></div><p className="text-[#c8b89a] font-sans text-sm">{money(plan.price_minor, plan.currency)}</p><StatusBadge status={plan.is_active ? 'active' : 'suspended'} /></div>)}</div> : <EmptyState title="No plans configured" detail="Plans will appear after they are created in the platform catalog." />}</div><div className={`${CARD} p-6`}><SectionTitle eyebrow="Tenant billing" title="Subscription coverage" /><div className="space-y-3">{data.churches.slice(0, 12).map(church => { const subscription = data.subscriptions.find(item => item.church_id === church.id); const plan = subscription ? plansById.get(subscription.plan_id) : null; return <div key={church.id} className="flex items-center gap-3 border-b border-[#15283a] pb-3"><div className="mr-auto"><p className="text-[#f5ead6] font-sans text-sm">{church.name}</p><p className="text-[#5a6a7a] font-sans text-xs">{plan?.name || 'No subscription record'}</p></div><StatusBadge status={subscription?.status || 'incomplete'} /></div>; })}{!data.churches.length && <EmptyState title="No churches to evaluate" />}</div></div></div>
+            <div className="grid gap-5 xl:grid-cols-2"><div className={`${CARD} p-6`}><SectionTitle eyebrow="Catalog" title="Plans"><div className="text-[#5a6a7a] font-sans text-xs">Readiness view</div></SectionTitle>{data.plans.length ? <div className="space-y-3">{data.plans.map(plan => <div key={plan.id} className="flex items-center gap-4 border-b border-[#15283a] pb-3"><div className="w-9 h-9 rounded-lg bg-[#1d3043] text-[#d4af37] flex items-center justify-center">▦</div><div className="mr-auto"><p className="text-[#f5ead6] font-sans text-sm">{plan.name}</p><p className="text-[#5a6a7a] font-sans text-xs">{plan.code} · {plan.billing_interval}</p></div><p className="text-[#c8b89a] font-sans text-sm">{money(plan.price_minor, plan.currency)}</p><StatusBadge status={plan.is_active ? 'active' : 'suspended'} /></div>)}</div> : <EmptyState title="No plans configured" detail="Plans will appear after they are created in the platform catalog." />}</div><div className={`${CARD} p-6`}><SectionTitle eyebrow="Tenant billing" title="Subscription coverage" /><div className="space-y-3">{data.churches.slice(0, 12).map(church => { const subscription = data.subscriptions.find(item => item.church_id === church.id); const plan = subscription ? plansById.get(subscription.plan_id) : null; return <div key={church.id} className="flex items-center gap-3 border-b border-[#15283a] pb-3"><div className="mr-auto"><p className="text-[#f5ead6] font-sans text-sm">{church.name}</p><p className="text-[#5a6a7a] font-sans text-xs">{plan?.name || 'No subscription record'}{subscription?.current_period_end ? ` · Ends ${dateLabel(subscription.current_period_end)}` : ''}</p></div><StatusBadge status={subscription?.status || 'incomplete'} /><button onClick={() => openSubscription(church)} className="text-[#d4af37] hover:text-[#f5ead6] font-sans text-xs">{subscription ? 'Manage' : 'Assign'}</button></div>; })}{!data.churches.length && <EmptyState title="No churches to evaluate" />}</div></div></div>
           </div>
         )}
 
