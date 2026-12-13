@@ -1,260 +1,93 @@
-import { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import * as XLSX from 'xlsx';
 import { useAuth } from '../contexts/AuthContext';
-import { getSongs, saveSong, deleteSong } from '../lib/songsDb';
 import ShemaBrand from '../components/ShemaBrand';
+import SongImportWizard from '../components/SongImportWizard';
+import { supabase } from '../lib/supabase';
+import { getSongs, saveSong, deleteSong } from '../lib/songsDb';
+import { getSchedule, saveSchedule } from '../lib/scheduleDb';
 
-const INP = 'w-full bg-[#0d1b2a] border border-[#243444] rounded-lg px-3 py-2 text-[#f5ead6] font-sans text-sm placeholder-[#3a4a5a] focus:outline-none focus:border-[#d4af37]';
+const PRIMARY = '#83D3E7';
+const INPUT = 'w-full rounded-lg border border-[#2B3D50] bg-[#0B1723] px-3 py-2.5 text-sm text-[#E7EEF5] placeholder-[#607487] outline-none transition focus:border-[#83D3E7]';
+const TYPES = ['song', 'hymn', 'worship chorus', 'special item'];
+const SECTION_TYPES = ['verse', 'chorus', 'bridge', 'refrain', 'pre-chorus', 'intro', 'ending', 'custom'];
 
-function blankSong() {
-  return {
-    id: crypto.randomUUID(),
-    title: '',
-    artist: '',
-    sections: [{ id: crypto.randomUUID(), label: 'Verse 1', lyrics: '' }],
-  };
+function uid() { return globalThis.crypto?.randomUUID?.() || `song-${Date.now()}-${Math.random().toString(16).slice(2)}`; }
+function blankSong() { return { id: uid(), title: '', alternative_title: '', first_line: '', artist: '', tune_name: '', song_type: 'song', hymn_number: '', language_code: 'en', musical_key: '', bpm: '', copyright_info: '', copyright_owner: '', copyright_notice: '', licence_info: '', ccli_song_number: '', rights_status: 'unknown', source_attribution: '', sections: [{ id: uid(), label: 'Verse 1', section_type: 'verse', lyrics: '' }] }; }
+function sectionType(label = '') { const value = label.toLowerCase().replace(/[.:]/g, '').trim(); if (value.startsWith('verse')) return 'verse'; if (value.startsWith('chorus')) return 'chorus'; if (value.startsWith('bridge')) return 'bridge'; if (value.startsWith('refrain')) return 'refrain'; if (value.startsWith('pre-chorus') || value.startsWith('pre chorus')) return 'pre-chorus'; if (value.startsWith('intro')) return 'intro'; if (value.startsWith('ending') || value.startsWith('outro')) return 'ending'; return 'custom'; }
+
+export function parseLyricSections(text = '') {
+  const sections = []; let current = null;
+  const marker = /^(verse(?:\s*\d+)?|chorus|bridge|refrain|pre[- ]?chorus|intro|ending|outro|tag|hook|custom(?:\s+.+)?)\s*:?\s*$/i;
+  const push = () => { if (!current) return; const lyrics = current.lyrics.join('\n').trim(); if (lyrics || !sections.length) sections.push({ ...current, lyrics }); };
+  String(text).replace(/\r/g, '').split('\n').forEach(line => { const trimmed = line.trim(); const match = trimmed.match(marker); if (match) { push(); current = { id: uid(), label: trimmed.replace(/:$/, ''), section_type: sectionType(trimmed), lyrics: [] }; } else { if (!current) current = { id: uid(), label: 'Verse 1', section_type: 'verse', lyrics: [] }; current.lyrics.push(line); } });
+  push(); return sections.length ? sections : [{ id: uid(), label: 'Verse 1', section_type: 'verse', lyrics: '' }];
+}
+function normalizeSong(song) { return { ...song, title: song.title || song.name || '', first_line: song.first_line || song.firstLine || song.first_lyric || '', artist: song.artist || song.author || song.composer || '', tune_name: song.tune_name || song.tuneName || song.tune || '', copyright_owner: song.copyright_owner || song.copyrightOwner || '', copyright_notice: song.copyright_notice || song.copyrightNotice || '', ccli_song_number: song.ccli_song_number || song.ccliSongNumber || '', rights_status: song.rights_status || song.rightsStatus || 'unknown', song_type: song.song_type || song.category || 'song', sections: Array.isArray(song.sections) && song.sections.length ? song.sections : parseLyricSections(song.lyrics || '') }; }
+function parseCsv(text) { const rows = []; let row = [], cell = '', quoted = false; for (let i = 0; i < text.length; i += 1) { const char = text[i]; if (char === '"' && text[i + 1] === '"') { cell += '"'; i += 1; continue; } if (char === '"') { quoted = !quoted; continue; } if (char === ',' && !quoted) { row.push(cell); cell = ''; continue; } if ((char === '\n' || char === '\r') && !quoted) { if (char === '\r' && text[i + 1] === '\n') i += 1; row.push(cell); cell = ''; if (row.some(value => value.trim())) rows.push(row); row = []; continue; } cell += char; } if (cell || row.length) { row.push(cell); rows.push(row); } if (!rows.length) return []; const headers = rows.shift().map(value => value.trim().toLowerCase().replace(/\s+/g, '_')); return rows.map(values => Object.fromEntries(headers.map((header, index) => [header, values[index] || '']))); }
+function parseOpenLyrics(text) { const xml = new DOMParser().parseFromString(text, 'text/xml'); if (xml.querySelector('parsererror')) throw new Error('The OpenLyrics XML could not be read.'); const title = xml.querySelector('titles title')?.textContent?.trim() || 'Imported song'; const artist = xml.querySelector('authors author')?.textContent?.trim() || ''; const sections = [...xml.querySelectorAll('lyrics verse')].map((verse, index) => { const label = verse.getAttribute('name') || `Verse ${index + 1}`; return { id: uid(), label, section_type: sectionType(label), lyrics: [...verse.querySelectorAll('lines')].map(line => line.textContent || '').join('\n').trim() }; }); return [normalizeSong({ title, artist, sections: sections.length ? sections : parseLyricSections(xml.querySelector('lyrics')?.textContent || '') })]; }
+async function parseImportFile(file) { const extension = file.name.split('.').pop().toLowerCase(); if (extension === 'xlsx' || extension === 'xls') { const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' }); const sheet = workbook.Sheets[workbook.SheetNames[0]]; return XLSX.utils.sheet_to_json(sheet, { defval: '' }).map(normalizeSong); } const text = await file.text(); if (extension === 'json') { const parsed = JSON.parse(text); return (Array.isArray(parsed) ? parsed : [parsed]).map(normalizeSong); } if (extension === 'csv') return parseCsv(text).map(normalizeSong); if (extension === 'xml') return parseOpenLyrics(text); return [normalizeSong({ title: file.name.replace(/\.[^.]+$/, ''), sections: parseLyricSections(text) })]; }
+function download(filename, content, type = 'application/json') { const url = URL.createObjectURL(new Blob([content], { type })); const anchor = document.createElement('a'); anchor.href = url; anchor.download = filename; anchor.click(); URL.revokeObjectURL(url); }
+function IconButton({ children, onClick, title, disabled = false, danger = false }) { return <button type="button" title={title} disabled={disabled} onClick={onClick} className={`rounded-lg border px-2.5 py-1.5 text-xs transition ${danger ? 'border-red-900/60 text-red-300 hover:bg-red-950/40' : 'border-[#2B3D50] text-[#9FB0BF] hover:border-[#83D3E7] hover:text-[#E7EEF5]'} disabled:cursor-not-allowed disabled:opacity-40`}>{children}</button>; }
+
+function SongEditor({ initialSong, onSave, onCancel, saving }) {
+  const [form, setForm] = useState(() => normalizeSong({ ...blankSong(), ...initialSong })); const [paste, setPaste] = useState(''); const [dragging, setDragging] = useState(null);
+  const set = (key, value) => setForm(current => ({ ...current, [key]: value }));
+  const updateSection = (id, key, value) => setForm(current => ({ ...current, sections: current.sections.map(section => section.id === id ? { ...section, [key]: value } : section) }));
+  const addSection = (type = 'verse') => setForm(current => ({ ...current, sections: [...current.sections, { id: uid(), label: type === 'verse' ? `Verse ${current.sections.filter(section => section.section_type === 'verse').length + 1}` : type[0].toUpperCase() + type.slice(1), section_type: type, lyrics: '' }] }));
+  const moveSection = (index, direction) => setForm(current => { const next = [...current.sections]; const target = index + direction; if (target < 0 || target >= next.length) return current; [next[index], next[target]] = [next[target], next[index]]; return { ...current, sections: next }; });
+  const removeSection = id => setForm(current => ({ ...current, sections: current.sections.length > 1 ? current.sections.filter(section => section.id !== id) : current.sections }));
+  const preview = form.sections.map(section => section.lyrics).filter(Boolean).join('\n');
+  return <div className="rounded-2xl border border-[#24384C] bg-[#0D1A27] p-5 shadow-2xl"><div className="mb-5 flex items-start justify-between gap-4"><div><p className="text-xs uppercase tracking-[0.2em] text-[#83D3E7]">Songs & Hymns editor</p><h2 className="mt-1 font-serif text-2xl text-[#F1F5F8]">{initialSong?.id ? 'Edit song' : 'Add song or hymn'}</h2><p className="mt-1 text-xs text-[#8EA2B5]">Only the title and lyrics are required. Everything else can be completed later.</p></div><IconButton onClick={onCancel}>Close</IconButton></div><div className="grid gap-5 xl:grid-cols-[1.1fr_.9fr]"><div className="space-y-5"><div className="grid gap-3 sm:grid-cols-2"><label className="text-xs text-[#AFC0CF]">Song title *<input className={`${INPUT} mt-1`} value={form.title} onChange={event => set('title', event.target.value)} placeholder="Amazing Grace" /></label><label className="text-xs text-[#AFC0CF]">Alternative title<input className={`${INPUT} mt-1`} value={form.alternative_title || ''} onChange={event => set('alternative_title', event.target.value)} placeholder="Optional" /></label><label className="text-xs text-[#AFC0CF]">Author / artist<input className={`${INPUT} mt-1`} value={form.artist || ''} onChange={event => set('artist', event.target.value)} placeholder="John Newton" /></label><label className="text-xs text-[#AFC0CF]">Type<select className={`${INPUT} mt-1`} value={form.song_type || 'song'} onChange={event => set('song_type', event.target.value)}>{TYPES.map(type => <option key={type} value={type}>{type.replace(/\b\w/g, char => char.toUpperCase())}</option>)}</select></label><label className="text-xs text-[#AFC0CF]">Hymn number<input className={`${INPUT} mt-1`} value={form.hymn_number || ''} onChange={event => set('hymn_number', event.target.value)} placeholder="Optional" /></label><label className="text-xs text-[#AFC0CF]">Language<input className={`${INPUT} mt-1`} value={form.language_code || 'en'} onChange={event => set('language_code', event.target.value)} placeholder="en" /></label><label className="text-xs text-[#AFC0CF]">Musical key<input className={`${INPUT} mt-1`} value={form.musical_key || ''} onChange={event => set('musical_key', event.target.value)} placeholder="C" /></label><label className="text-xs text-[#AFC0CF]">BPM<input type="number" min="0" className={`${INPUT} mt-1`} value={form.bpm || ''} onChange={event => set('bpm', event.target.value)} placeholder="Optional" /></label></div><div className="grid gap-3 sm:grid-cols-2"><label className="text-xs text-[#AFC0CF]">Copyright information<input className={`${INPUT} mt-1`} value={form.copyright_info || ''} onChange={event => set('copyright_info', event.target.value)} placeholder="Public domain / © owner" /></label><label className="text-xs text-[#AFC0CF]">Licence information<input className={`${INPUT} mt-1`} value={form.licence_info || ''} onChange={event => set('licence_info', event.target.value)} placeholder="Optional" /></label><label className="text-xs text-[#AFC0CF] sm:col-span-2">Source attribution<input className={`${INPUT} mt-1`} value={form.source_attribution || ''} onChange={event => set('source_attribution', event.target.value)} placeholder="Optional source or hymnal" /></label></div><div className="rounded-xl border border-[#24384C] bg-[#101F2D] p-4"><div className="mb-2 flex items-center justify-between gap-3"><label className="text-xs font-semibold uppercase tracking-wider text-[#AFC0CF]">Paste lyrics</label><button type="button" onClick={() => setForm(current => ({ ...current, sections: parseLyricSections(paste) }))} disabled={!paste.trim()} className="rounded-lg border border-[#2B6273] px-3 py-1.5 text-xs text-[#83D3E7] disabled:opacity-40">Detect sections</button></div><textarea className={`${INPUT} min-h-28 resize-y`} value={paste} onChange={event => setPaste(event.target.value)} placeholder="Paste lyrics with markers such as Verse 1, Chorus and Bridge…" /><p className="mt-2 text-[11px] text-[#6F8497]">Parsing is deterministic and works without an AI key.</p></div><div className="space-y-3"><div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs font-semibold uppercase tracking-wider text-[#AFC0CF]">Lyric sections</p><div className="flex flex-wrap gap-1">{SECTION_TYPES.slice(0, 5).map(type => <button key={type} type="button" onClick={() => addSection(type)} className="rounded border border-[#2B3D50] px-2 py-1 text-[11px] text-[#9FB0BF] hover:border-[#83D3E7]">+ {type}</button>)}</div></div>{form.sections.map((section, index) => <div key={section.id} draggable onDragStart={() => setDragging(index)} onDragOver={event => event.preventDefault()} onDrop={() => { if (dragging === null || dragging === index) return; setForm(current => { const next = [...current.sections]; const [moved] = next.splice(dragging, 1); next.splice(index, 0, moved); return { ...current, sections: next }; }); setDragging(null); }} onDragEnd={() => setDragging(null)} className={`rounded-xl border border-[#24384C] bg-[#0B1723] p-3 ${dragging === index ? 'opacity-50' : ''}`}><div className="mb-2 flex items-center gap-2"><span className="cursor-grab text-[#607487]">⋮⋮</span><select className="rounded border border-[#2B3D50] bg-[#0D1A27] px-2 py-1 text-xs text-[#83D3E7]" value={section.section_type || 'custom'} onChange={event => updateSection(section.id, 'section_type', event.target.value)}>{SECTION_TYPES.map(type => <option key={type} value={type}>{type}</option>)}</select><input className="min-w-0 flex-1 border-b border-[#2B3D50] bg-transparent px-1 py-1 text-xs text-[#E7EEF5] outline-none focus:border-[#83D3E7]" value={section.label} onChange={event => updateSection(section.id, 'label', event.target.value)} /><button type="button" onClick={() => moveSection(index, -1)} disabled={index === 0} className="text-xs text-[#71879A] disabled:opacity-30">↑</button><button type="button" onClick={() => moveSection(index, 1)} disabled={index === form.sections.length - 1} className="text-xs text-[#71879A] disabled:opacity-30">↓</button><button type="button" onClick={() => removeSection(section.id)} disabled={form.sections.length <= 1} className="text-xs text-red-300 disabled:opacity-30">×</button></div><textarea className={`${INPUT} min-h-24 resize-y font-serif`} value={section.lyrics} onChange={event => updateSection(section.id, 'lyrics', event.target.value)} placeholder="Enter lyrics for this section…" /></div>)}</div><div className="flex justify-end gap-2 border-t border-[#24384C] pt-4"><IconButton onClick={onCancel}>Cancel</IconButton><button type="button" disabled={saving || !form.title.trim() || !form.sections.some(section => section.lyrics.trim())} onClick={() => onSave({ ...form, hymn_number: form.hymn_number || null })} className="rounded-lg px-4 py-2 text-sm font-semibold text-[#07131D] disabled:opacity-40" style={{ background: PRIMARY }}>{saving ? 'Saving…' : 'Save song'}</button></div></div><div className="rounded-xl border border-[#24384C] bg-[#07131D] p-4"><div className="mb-4 flex items-center justify-between"><div><p className="text-[10px] uppercase tracking-[0.2em] text-[#83D3E7]">Editor preview</p><p className="mt-1 text-sm text-[#8EA2B5]">Preview the text before adding it to a service.</p></div><span className="rounded-full border border-[#2B3D50] px-2 py-1 text-[10px] text-[#71879A]">{form.sections.length} sections</span></div><div className="flex min-h-[360px] items-center justify-center rounded-lg border border-[#20364B] bg-gradient-to-br from-[#16304A] to-[#07131D] p-6 text-center"><div><p className="mb-5 text-xs uppercase tracking-[0.2em] text-[#83D3E7]">{form.title || 'Untitled song'}</p><p className="whitespace-pre-line font-serif text-xl leading-relaxed text-white">{preview || 'Lyrics preview will appear here.'}</p></div></div><p className="mt-3 text-[11px] text-[#71879A]">Presentation uses these same sections for Editor Preview and Live Output.</p></div></div></div>;
 }
 
-function SongForm({ song, onSave, onCancel }) {
-  const [form, setForm] = useState(song);
-
-  function set(k, v) { setForm(f => ({ ...f, [k]: v })); }
-
-  function updateSection(id, key, val) {
-    setForm(f => ({ ...f, sections: f.sections.map(s => s.id === id ? { ...s, [key]: val } : s) }));
-  }
-
-  function addSection() {
-    const label = `Verse ${form.sections.filter(s => s.label.startsWith('Verse')).length + 1}`;
-    setForm(f => ({ ...f, sections: [...f.sections, { id: crypto.randomUUID(), label, lyrics: '' }] }));
-  }
-
-  function addChorus() {
-    setForm(f => ({ ...f, sections: [...f.sections, { id: crypto.randomUUID(), label: 'Chorus', lyrics: '' }] }));
-  }
-
-  function addBridge() {
-    setForm(f => ({ ...f, sections: [...f.sections, { id: crypto.randomUUID(), label: 'Bridge', lyrics: '' }] }));
-  }
-
-  function removeSection(id) {
-    if (form.sections.length <= 1) return;
-    setForm(f => ({ ...f, sections: f.sections.filter(s => s.id !== id) }));
-  }
-
-  function moveSection(id, dir) {
-    const arr = [...form.sections];
-    const idx = arr.findIndex(s => s.id === id);
-    const to  = idx + dir;
-    if (to < 0 || to >= arr.length) return;
-    [arr[idx], arr[to]] = [arr[to], arr[idx]];
-    setForm(f => ({ ...f, sections: arr }));
-  }
-
-  return (
-    <div className="bg-[#1a2a3a] border border-[#243444] rounded-2xl p-6 space-y-5">
-      <h3 className="text-[#d4af37] font-sans font-semibold">{form.title || 'New song'}</h3>
-
-      <div className="grid grid-cols-2 gap-4">
-        <div>
-          <label className="block text-[#c8b89a] font-sans text-xs mb-1">Title *</label>
-          <input value={form.title} onChange={e => set('title', e.target.value)}
-            placeholder="Amazing Grace" className={INP} />
-        </div>
-        <div>
-          <label className="block text-[#c8b89a] font-sans text-xs mb-1">Artist / Composer</label>
-          <input value={form.artist} onChange={e => set('artist', e.target.value)}
-            placeholder="John Newton" className={INP} />
-        </div>
-      </div>
-
-      <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <label className="text-[#c8b89a] font-sans text-xs uppercase tracking-wider">Sections</label>
-          <div className="flex gap-2">
-            <button onClick={addSection}
-              className="text-[#4a5a6a] hover:text-[#c8b89a] font-sans text-xs px-2 py-1 rounded border border-[#243444] transition-colors">
-              + Verse
-            </button>
-            <button onClick={addChorus}
-              className="text-[#4a5a6a] hover:text-[#c8b89a] font-sans text-xs px-2 py-1 rounded border border-[#243444] transition-colors">
-              + Chorus
-            </button>
-            <button onClick={addBridge}
-              className="text-[#4a5a6a] hover:text-[#c8b89a] font-sans text-xs px-2 py-1 rounded border border-[#243444] transition-colors">
-              + Bridge
-            </button>
-          </div>
-        </div>
-
-        {form.sections.map((sec, idx) => (
-          <div key={sec.id} className="bg-[#0d1b2a] border border-[#1e3050] rounded-xl p-4 space-y-2">
-            <div className="flex items-center gap-2">
-              <input
-                value={sec.label}
-                onChange={e => updateSection(sec.id, 'label', e.target.value)}
-                className="bg-transparent border-b border-[#243444] focus:border-[#d4af37] text-[#d4af37] font-sans text-xs font-semibold focus:outline-none w-28 pb-0.5"
-              />
-              <div className="ml-auto flex gap-1">
-                <button onClick={() => moveSection(sec.id, -1)} disabled={idx === 0}
-                  className="text-[#3a4a5a] hover:text-[#8a8a8a] font-sans text-xs px-1.5 py-0.5 disabled:opacity-30">↑</button>
-                <button onClick={() => moveSection(sec.id,  1)} disabled={idx === form.sections.length - 1}
-                  className="text-[#3a4a5a] hover:text-[#8a8a8a] font-sans text-xs px-1.5 py-0.5 disabled:opacity-30">↓</button>
-                <button onClick={() => removeSection(sec.id)} disabled={form.sections.length <= 1}
-                  className="text-[#3a4a5a] hover:text-red-400 font-sans text-xs px-1.5 py-0.5 disabled:opacity-30">✕</button>
-              </div>
-            </div>
-            <textarea
-              value={sec.lyrics}
-              onChange={e => updateSection(sec.id, 'lyrics', e.target.value)}
-              placeholder="Type lyrics here — each line on a new line"
-              rows={5}
-              className="w-full bg-[#1a2a3a] border border-[#243444] rounded-lg px-3 py-2 font-serif text-sm text-[#f5ead6] placeholder-[#3a4a5a] focus:outline-none focus:border-[#d4af37] resize-y"
-            />
-          </div>
-        ))}
-      </div>
-
-      <div className="flex gap-3 pt-1">
-        <button
-          onClick={() => form.title.trim() && onSave(form)}
-          disabled={!form.title.trim()}
-          className="bg-[#d4af37] hover:bg-[#c4a030] disabled:opacity-40 disabled:cursor-not-allowed text-[#0d1b2a] font-sans font-semibold px-5 py-2 rounded-lg text-sm transition-colors">
-          Save song
-        </button>
-        <button onClick={onCancel}
-          className="text-[#6a7a8a] hover:text-[#f5ead6] font-sans text-sm px-5 py-2 rounded-lg transition-colors">
-          Cancel
-        </button>
-      </div>
-    </div>
-  );
+function LegacyImportWizard({ onClose, onImported, localMode = typeof window !== 'undefined' && window.localStorage.getItem('bible_app_local_mode') === 'true' }) {
+  const [file, setFile] = useState(null); const [records, setRecords] = useState([]); const [step, setStep] = useState(1); const [strategy, setStrategy] = useState('skip'); const [error, setError] = useState(''); const [result, setResult] = useState(null); const [busy, setBusy] = useState(false);
+  const load = async selected => { setFile(selected); setError(''); setResult(null); try { setRecords(await parseImportFile(selected)); setStep(3); } catch (caught) { setRecords([]); setError(caught.message || 'This file could not be read.'); } };
+  const submit = async () => {
+    setBusy(true);
+    if (localMode) {
+      records.forEach(record => saveSong({ ...record, id: uid(), category: record.song_type === 'hymn' ? 'Hymn' : 'Song', hymnNumber: record.hymn_number }));
+      setResult({ imported: records.length, duplicates: 0, invalid: records.filter(record => !record.title || !record.sections?.some(section => section.lyrics)).length });
+      setBusy(false); setStep(4); onImported(); return;
+    }
+    const response = await supabase.voiceSongs.importSongs({ records, file_name: file?.name, format: file?.name.split('.').pop().toLowerCase(), duplicate_strategy: strategy });
+    setBusy(false); if (response.error) { setError(response.error.message); return; } setResult(response.data); setStep(4); onImported();
+  };
+  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"><div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-[#2B4359] bg-[#0D1A27] p-5 shadow-2xl"><div className="flex items-start justify-between"><div><p className="text-xs uppercase tracking-[0.2em] text-[#83D3E7]">Import wizard</p><h2 className="mt-1 font-serif text-2xl text-white">Import songs and hymns</h2></div><IconButton onClick={onClose}>Close</IconButton></div><div className="my-5 grid grid-cols-4 gap-2">{['Format', 'Upload', 'Review', 'Complete'].map((label, index) => <div key={label} className={`border-t-2 pt-2 text-[11px] ${step >= index + 1 ? 'border-[#83D3E7] text-[#83D3E7]' : 'border-[#2B3D50] text-[#71879A]'}`}>0{index + 1} {label}</div>)}</div>{error && <div className="mb-4 rounded-lg border border-red-800 bg-red-950/40 px-3 py-2 text-sm text-red-200">{error}</div>}{step === 1 && <div className="space-y-4"><p className="text-sm text-[#AFC0CF]">Supported formats: TXT, CSV, XLSX, JSON and OpenLyrics XML.</p><button type="button" onClick={() => setStep(2)} className="rounded-lg px-4 py-2 text-sm font-semibold text-[#07131D]" style={{ background: PRIMARY }}>Choose a file</button><button type="button" onClick={() => download('shema-songs-template.csv', 'title,artist,song_type,hymn_number,language,lyrics\nAmazing Grace,John Newton,hymn,1,en,"Verse 1\\nAmazing grace"', 'text/csv')} className="ml-2 rounded-lg border border-[#2B3D50] px-4 py-2 text-sm text-[#AFC0CF]">Download CSV template</button></div>}{step === 2 && <div className="rounded-xl border border-dashed border-[#3A6372] p-8 text-center"><input type="file" accept=".txt,.csv,.xlsx,.xls,.json,.xml" onChange={event => event.target.files?.[0] && load(event.target.files[0])} className="block w-full text-sm text-[#AFC0CF] file:mr-4 file:rounded-lg file:border-0 file:bg-[#83D3E7] file:px-4 file:py-2 file:font-semibold file:text-[#07131D]" /></div>}{step === 3 && <div className="space-y-4"><div className="grid gap-3 sm:grid-cols-3"><div className="rounded-xl border border-[#24384C] bg-[#101F2D] p-4"><p className="text-2xl text-white">{records.length}</p><p className="text-xs text-[#71879A]">Records found</p></div><div className="rounded-xl border border-[#24384C] bg-[#101F2D] p-4"><p className="text-2xl text-emerald-300">{records.filter(record => record.title && record.sections?.some(section => section.lyrics)).length}</p><p className="text-xs text-[#71879A]">Valid records</p></div><div className="rounded-xl border border-[#24384C] bg-[#101F2D] p-4"><p className="text-2xl text-amber-300">{records.filter(record => !record.title || !record.sections?.some(section => section.lyrics)).length}</p><p className="text-xs text-[#71879A]">Needs review</p></div></div><div className="flex flex-wrap items-center gap-4"><label className="text-xs text-[#AFC0CF]">Duplicate handling<select className={`${INPUT} mt-1 min-w-48`} value={strategy} onChange={event => setStrategy(event.target.value)}><option value="skip">Skip duplicates</option><option value="keep">Keep both versions</option></select></label><button type="button" onClick={submit} disabled={busy || !records.length} className="mt-5 rounded-lg px-4 py-2 text-sm font-semibold text-[#07131D] disabled:opacity-40" style={{ background: PRIMARY }}>{busy ? 'Importing…' : 'Confirm import'}</button></div><div className="max-h-52 overflow-y-auto rounded-xl border border-[#24384C]">{records.map((record, index) => <div key={`${record.title}-${index}`} className="flex items-center justify-between border-b border-[#1D3042] px-3 py-2 text-xs last:border-0"><span className="text-[#E7EEF5]">{record.title || 'Untitled record'}</span><span className="text-[#71879A]">{record.artist || 'No artist'} · {record.sections?.length || 0} sections</span></div>)}</div></div>}{step === 4 && <div className="rounded-xl border border-emerald-800/60 bg-emerald-950/20 p-6"><p className="text-lg text-emerald-200">Import complete</p><p className="mt-2 text-sm text-[#AFC0CF]">{result?.imported || 0} imported · {result?.duplicates || 0} duplicates · {result?.invalid || 0} invalid.</p><button type="button" onClick={onClose} className="mt-5 rounded-lg px-4 py-2 text-sm font-semibold text-[#07131D]" style={{ background: PRIMARY }}>Done</button></div>}</div></div>;
 }
 
 export default function SongsPage() {
-  const { church } = useAuth();
-  const gold = church?.primary_color || '#d4af37';
-
-  const [songs,    setSongs]    = useState([]);
-  const [search,   setSearch]   = useState('');
-  const [editing,  setEditing]  = useState(null);
-  const [creating, setCreating] = useState(false);
-  const [expanded, setExpanded] = useState(null);
-
-  useEffect(() => { setSongs(getSongs()); }, []);
-
-  function handleSave(song) {
-    setSongs(saveSong(song));
-    setEditing(null);
-    setCreating(false);
-  }
-
-  function handleDelete(id) {
-    if (!window.confirm('Delete this song from the library?')) return;
-    setSongs(deleteSong(id));
-    if (expanded === id) setExpanded(null);
-  }
-
-  const filtered = songs.filter(s =>
-    !search.trim() ||
-    s.title.toLowerCase().includes(search.toLowerCase()) ||
-    (s.artist || '').toLowerCase().includes(search.toLowerCase())
-  );
-
-  return (
-    <div className="min-h-screen bg-[#0a1520] text-[#f5ead6] flex flex-col">
-      {/* Header */}
-      <header className="border-b border-[#1e3050] px-6 py-3 flex items-center gap-4 bg-[#0d1b2a] shrink-0">
-        <ShemaBrand size="sm" />
-        <span className="text-[#1e3050]">|</span>
-        <Link to="/operator" className="text-[#3a4a5a] hover:text-[#8a8a8a] font-sans text-sm transition-colors">← Operator</Link>
-        <span className="text-[#1e3050]">|</span>
-        <h1 className="font-serif text-xl" style={{ color: gold }}>Songs Library</h1>
-        <div className="ml-auto flex items-center gap-3">
-          <input
-            value={search} onChange={e => setSearch(e.target.value)}
-            placeholder="Search by title or artist…"
-            className="bg-[#1a2a3a] border border-[#243444] rounded-lg px-3 py-1.5 font-sans text-sm text-[#f5ead6] placeholder-[#3a4a5a] focus:outline-none focus:border-[#d4af37] w-52"
-          />
-          <button
-            onClick={() => { setCreating(true); setEditing(null); setExpanded(null); }}
-            className="font-sans font-semibold px-4 py-1.5 rounded-lg text-sm text-[#0d1b2a] transition-colors"
-            style={{ background: gold }}>
-            + New song
-          </button>
-        </div>
-      </header>
-
-      <div className="flex-1 p-6 max-w-4xl mx-auto w-full space-y-3">
-        {/* New song form */}
-        {creating && (
-          <SongForm song={blankSong()} onSave={handleSave} onCancel={() => setCreating(false)} />
-        )}
-
-        {/* Empty state */}
-        {filtered.length === 0 && !creating && (
-          <div className="text-center py-20">
-            <p className="text-4xl mb-4 select-none" style={{ color: gold + '30' }}>🎵</p>
-            <p className="text-[#3a4a5a] font-sans text-sm">
-              {search ? 'No songs match your search.' : 'No songs in library yet.'}
-            </p>
-          </div>
-        )}
-
-        {/* Song cards */}
-        {filtered.map(song => (
-          <div key={song.id}>
-            {editing?.id === song.id ? (
-              <SongForm song={editing} onSave={handleSave} onCancel={() => setEditing(null)} />
-            ) : (
-              <div className="bg-[#1a2a3a] border border-[#243444] rounded-2xl overflow-hidden">
-                {/* Summary row */}
-                <div
-                  className="flex items-center gap-4 px-5 py-4 cursor-pointer hover:bg-[#1e2e3e] transition-colors"
-                  onClick={() => setExpanded(expanded === song.id ? null : song.id)}>
-                  <div className="flex-1 min-w-0">
-                    <p className="font-sans font-semibold text-[#f5ead6] truncate">{song.title}</p>
-                    <p className="font-sans text-xs text-[#5a6a7a] mt-0.5">
-                      {song.artist || <span className="italic">No artist</span>}
-                      {' · '}
-                      {song.sections.length} section{song.sections.length !== 1 ? 's' : ''}
-                      {' · '}
-                      <span className="text-[#3a4a5a]">{song.sections.map(s => s.label).join(', ')}</span>
-                    </p>
-                  </div>
-                  <div className="flex gap-2 shrink-0" onClick={e => e.stopPropagation()}>
-                    <button
-                      onClick={() => { setEditing(song); setCreating(false); setExpanded(null); }}
-                      className="text-[#4a5a6a] hover:text-[#c8b89a] font-sans text-xs px-3 py-1.5 rounded-lg border border-[#243444] hover:border-[#3a4a5a] transition-colors">
-                      Edit
-                    </button>
-                    <button
-                      onClick={() => handleDelete(song.id)}
-                      className="text-[#4a5a6a] hover:text-red-400 font-sans text-xs px-3 py-1.5 rounded-lg border border-[#243444] hover:border-red-900 transition-colors">
-                      Delete
-                    </button>
-                  </div>
-                  <span className="text-[#3a4a5a] font-sans text-xs shrink-0">
-                    {expanded === song.id ? '▲' : '▼'}
-                  </span>
-                </div>
-
-                {/* Expanded lyrics preview */}
-                {expanded === song.id && (
-                  <div className="border-t border-[#1e3050] px-5 py-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    {song.sections.map(sec => (
-                      <div key={sec.id} className="bg-[#0d1b2a] rounded-xl p-3">
-                        <p className="font-sans text-xs font-semibold mb-2" style={{ color: gold }}>{sec.label}</p>
-                        <p className="font-serif text-sm text-[#c8b89a] leading-relaxed whitespace-pre-line">{sec.lyrics}</p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
-    </div>
-  );
+  const { church, isLocalMode } = useAuth(); const navigate = useNavigate(); const gold = church?.primary_color || PRIMARY;
+  const [songs, setSongs] = useState([]); const [stats, setStats] = useState({ total: 0, hymns: 0, collections: 0 }); const [collections, setCollections] = useState([]); const [search, setSearch] = useState(''); const [type, setType] = useState(''); const [language, setLanguage] = useState(''); const [page, setPage] = useState(1); const [total, setTotal] = useState(0); const [tab, setTab] = useState('all'); const [loading, setLoading] = useState(true); const [saving, setSaving] = useState(false); const [error, setError] = useState(''); const [editorSong, setEditorSong] = useState(null); const [importOpen, setImportOpen] = useState(false); const [collectionName, setCollectionName] = useState(''); const [collectionBusy, setCollectionBusy] = useState(false); const [servicePickerSong, setServicePickerSong] = useState(null); const [serviceOptions, setServiceOptions] = useState([]); const [serviceBusy, setServiceBusy] = useState(false); const pageSize = 12;
+  const loadSongs = async () => { setLoading(true); setError(''); if (isLocalMode) { const local = getSongs(); const filtered = local.filter(song => !search || JSON.stringify(song).toLowerCase().includes(search.toLowerCase())).filter(song => !type || (song.category || 'song').toLowerCase() === type); setSongs(filtered); setTotal(filtered.length); setStats({ total: local.length, hymns: local.filter(song => song.category === 'Hymn').length, collections: 0 }); setLoading(false); return; } const response = await supabase.voiceSongs.list({ page, page_size: pageSize, search, type, language, favourite: tab === 'favourites' ? 'true' : '' }); if (response.error) { setError(response.error.message); setSongs([]); setLoading(false); return; } setSongs(response.data?.data || []); setTotal(response.data?.total || 0); setStats(response.data?.stats || { total: 0, hymns: 0, collections: 0 }); setLoading(false); };
+  const loadCollections = async () => { if (isLocalMode) return; const response = await supabase.voiceSongs.collections(); if (!response.error) setCollections(response.data || []); };
+  useEffect(() => { const timer = setTimeout(() => loadSongs(), 250); return () => clearTimeout(timer); }, [isLocalMode, page, search, type, language, tab]); useEffect(() => { loadCollections(); }, [isLocalMode]);
+  const pages = Math.max(1, Math.ceil(total / pageSize)); const visibleSongs = useMemo(() => tab === 'library' ? songs.filter(song => !song.is_global) : songs, [songs, tab]);
+  const save = async song => { setSaving(true); setError(''); if (isLocalMode) { setSongs(saveSong({ ...song, category: song.song_type === 'hymn' ? 'Hymn' : 'Song', hymnNumber: song.hymn_number })); setEditorSong(null); setSaving(false); return; } const response = song.id && songs.some(item => item.id === song.id) ? await supabase.voiceSongs.update(song.id, song) : await supabase.voiceSongs.create(song); if (response.error) setError(response.error.message); else { setEditorSong(null); await loadSongs(); } setSaving(false); };
+  const archive = async song => { if (!window.confirm(`Archive “${song.title}”?`)) return; if (isLocalMode) { setSongs(deleteSong(song.id)); return; } const response = await supabase.voiceSongs.archive(song.id); if (response.error) setError(response.error.message); else loadSongs(); };
+  const favourite = async song => { if (isLocalMode) { setSongs(current => current.map(item => item.id === song.id ? { ...item, is_favourite: !item.is_favourite } : item)); return; } const response = await supabase.voiceSongs.favourite(song.id); if (response.error) setError(response.error.message); else loadSongs(); };
+  const addToService = async song => {
+    if (isLocalMode) { const schedule = getSchedule(); if (!schedule.some(item => item.songId === song.id)) saveSchedule([...schedule, { id: uid(), type: 'song', songId: song.id, songTitle: song.title, songArtist: song.artist, sections: song.sections || [] }]); navigate('/voice'); return; }
+    const result = await supabase.voiceServices.list({ page: 1, page_size: 100, status: 'draft,scheduled,ready,in_progress' });
+    if (result.error) { setError(result.error.message); return; }
+    const options = result.data?.data || [];
+    if (!options.length) { setError('No draft or upcoming services are available. Create one in Service Planner first.'); return; }
+    const choice = window.prompt(`Add “${song.title}” to which service?\n${options.map((item, index) => `${index + 1}. ${item.title} (${item.status})`).join('\n')}`);
+    const selected = options[Number(choice) - 1];
+    if (selected) { setServiceOptions(options); setServicePickerSong(song); await confirmAddToService(selected.id, song); }
+  };
+  const confirmAddToService = async (serviceId, songOverride = servicePickerSong) => {
+    if (!songOverride || !serviceId) return;
+    setServiceBusy(true); setError('');
+    const song = songOverride;
+    const result = await supabase.voiceServices.addItem(serviceId, { item_type: song.song_type === 'hymn' ? 'hymn' : 'song', title: song.title, source_id: song.id, content_json: { source_type: 'voice_song', song_id: song.id, song_type: song.song_type || 'song', snapshot_title: song.title, snapshot_artist: song.artist || null, first_line: song.first_line || null, sections: song.sections || [], sequence: song.sequence || [] }, duration_minutes: null });
+    if (result.error) setError(result.error.message); else { setServicePickerSong(null); navigate(`/service-planner?service_id=${encodeURIComponent(serviceId)}`); }
+    setServiceBusy(false);
+  };
+  const duplicate = song => setEditorSong({ ...song, id: null, title: `${song.title} — copy`, is_global: false }); const exportSong = song => download(`${song.title.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}.json`, JSON.stringify(song, null, 2));
+  const createCollection = async event => { event.preventDefault(); if (!collectionName.trim()) return; setCollectionBusy(true); const response = await supabase.voiceSongs.createCollection({ name: collectionName.trim() }); if (response.error) setError(response.error.message); else { setCollectionName(''); loadCollections(); } setCollectionBusy(false); };
+  const ImportWizard = props => <SongImportWizard {...props} localMode={isLocalMode} collections={collections} existingSongs={songs} />;
+  return <div className="min-h-screen bg-[#08131F] text-[#E7EEF5]"><header className="sticky top-0 z-20 border-b border-[#213448] bg-[#0D1925]/95 px-5 py-3 backdrop-blur lg:px-8"><div className="mx-auto flex max-w-[1600px] items-center gap-4"><ShemaBrand size="sm" /><span className="hidden text-[#42586D] sm:inline">/</span><div className="hidden sm:block"><p className="text-[10px] uppercase tracking-[0.22em] text-[#83D3E7]">Shema Voice</p><p className="text-xs text-[#8EA2B5]">Songs & Hymns</p></div><nav className="ml-auto flex items-center gap-2"><Link to="/voice" className="rounded-lg border border-[#2B3D50] px-3 py-2 text-xs text-[#AFC0CF] hover:border-[#83D3E7]">Voice dashboard</Link><Link to="/operator" className="hidden rounded-lg border border-[#2B3D50] px-3 py-2 text-xs text-[#AFC0CF] hover:border-[#83D3E7] md:inline">Operator</Link></nav></div></header><main className="mx-auto max-w-[1600px] space-y-5 p-5 lg:p-8"><div className="flex flex-wrap items-end justify-between gap-4"><div><p className="text-xs uppercase tracking-[0.24em] text-[#83D3E7]">Voice library</p><h1 className="mt-1 font-serif text-3xl text-white">Songs & Hymns</h1><p className="mt-1 max-w-2xl text-sm text-[#8EA2B5]">Organise worship songs, hymnals and presentation-ready lyric sections for your services.</p></div><div className="flex flex-wrap gap-2"><button type="button" onClick={() => setImportOpen(true)} className="rounded-lg border border-[#2B3D50] px-4 py-2.5 text-sm text-[#D2DEE8] hover:border-[#83D3E7]">Import songs</button><button type="button" onClick={() => setEditorSong(blankSong())} className="rounded-lg px-4 py-2.5 text-sm font-semibold text-[#07131D]" style={{ background: gold }}>+ Add song</button></div></div><div className="grid gap-3 sm:grid-cols-3"><div className="rounded-xl border border-[#24384C] bg-[#101F2D] p-4"><p className="text-[10px] uppercase tracking-[0.2em] text-[#7890A4]">Total songs</p><p className="mt-2 text-3xl text-white">{stats.total}</p><p className="mt-1 text-xs text-[#71879A]">Visible in this workspace</p></div><div className="rounded-xl border border-[#24384C] bg-[#101F2D] p-4"><p className="text-[10px] uppercase tracking-[0.2em] text-[#7890A4]">Total hymns</p><p className="mt-2 text-3xl text-white">{stats.hymns}</p><p className="mt-1 text-xs text-[#71879A]">Hymn records</p></div><div className="rounded-xl border border-[#24384C] bg-[#101F2D] p-4"><p className="text-[10px] uppercase tracking-[0.2em] text-[#7890A4]">Collections</p><p className="mt-2 text-3xl text-white">{stats.collections}</p><p className="mt-1 text-xs text-[#71879A]">Hymnals and worship sets</p></div></div>{error && <div className="flex items-center justify-between gap-3 rounded-lg border border-red-900 bg-red-950/40 px-4 py-3 text-sm text-red-200"><span>{error}</span><button type="button" onClick={loadSongs} className="underline">Retry</button></div>}{editorSong && <SongEditor initialSong={editorSong} onSave={save} onCancel={() => setEditorSong(null)} saving={saving} />}{!editorSong && <><div className="flex flex-wrap gap-1 border-b border-[#213448]">{[['all', 'All songs'], ['library', 'My library'], ['collections', 'Hymnals & collections'], ['favourites', 'Favourites']].map(([key, label]) => <button type="button" key={key} onClick={() => { setTab(key); setPage(1); }} className={`border-b-2 px-4 py-3 text-sm ${tab === key ? 'border-[#83D3E7] text-[#83D3E7]' : 'border-transparent text-[#71879A] hover:text-[#D2DEE8]'}`}>{label}</button>)}</div>{tab === 'collections' ? <section className="space-y-4"><form onSubmit={createCollection} className="flex max-w-xl gap-2"><input className={INPUT} value={collectionName} onChange={event => setCollectionName(event.target.value)} placeholder="Create a collection or hymnal" /><button type="submit" disabled={collectionBusy} className="rounded-lg px-4 py-2 text-sm font-semibold text-[#07131D] disabled:opacity-40" style={{ background: gold }}>Create</button></form><div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">{collections.map(collection => <div key={collection.id} className="rounded-xl border border-[#24384C] bg-[#101F2D] p-4"><p className="text-lg text-white">{collection.name}</p><p className="mt-1 text-xs text-[#71879A]">{collection.collection_type} · {collection.song_count || 0} songs</p></div>)}{!collections.length && <p className="text-sm text-[#71879A]">No collections yet. Create your first hymnal above.</p>}</div></section> : <section className="space-y-4"><div className="grid gap-2 lg:grid-cols-[1fr_180px_180px_auto]"><input className={INPUT} value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} placeholder="Search title, author, hymn number or lyrics…" /><select className={INPUT} value={type} onChange={event => { setType(event.target.value); setPage(1); }}><option value="">All types</option>{TYPES.map(value => <option key={value} value={value}>{value.replace(/\b\w/g, char => char.toUpperCase())}</option>)}</select><input className={INPUT} value={language} onChange={event => { setLanguage(event.target.value); setPage(1); }} placeholder="Language e.g. en" /><button type="button" onClick={() => { setSearch(''); setType(''); setLanguage(''); setPage(1); }} className="rounded-lg border border-[#2B3D50] px-4 py-2 text-sm text-[#AFC0CF] hover:border-[#83D3E7]">Clear</button></div><div className="overflow-hidden rounded-2xl border border-[#24384C] bg-[#0D1A27]"><div className="hidden grid-cols-[minmax(220px,1.4fr)_120px_1fr_100px_270px] gap-4 border-b border-[#24384C] bg-[#101F2D] px-4 py-3 text-[10px] uppercase tracking-[0.16em] text-[#71879A] md:grid"><span>Song</span><span>Type</span><span>Collection</span><span>Sections</span><span>Actions</span></div>{loading ? <div className="p-10 text-center text-sm text-[#71879A]">Loading library…</div> : !visibleSongs.length ? <div className="p-10 text-center text-sm text-[#71879A]">{search ? 'No songs match your search.' : 'Your library is empty. Add a song or import a hymnal to begin.'}</div> : visibleSongs.map(song => <div key={song.id} className="grid gap-3 border-b border-[#1B3042] px-4 py-4 last:border-0 md:grid-cols-[minmax(220px,1.4fr)_120px_1fr_100px_270px] md:items-center md:gap-4"><div className="min-w-0"><div className="flex items-center gap-2"><p className="truncate font-medium text-[#F1F5F8]">{song.title}</p>{song.is_global && <span className="rounded-full border border-[#2B6273] px-2 py-0.5 text-[10px] text-[#83D3E7]">Global</span>}</div><p className="mt-1 truncate text-xs text-[#71879A]">{song.artist || 'Unknown author'}{song.hymn_number ? ` · No. ${song.hymn_number}` : ''}</p></div><span className="text-xs capitalize text-[#AFC0CF]">{song.song_type || song.category || 'song'}</span><span className="truncate text-xs text-[#71879A]">{song.collection_names || '—'}</span><span className="text-xs text-[#AFC0CF]">{song.sections?.length || 0}</span><div className="flex flex-wrap gap-1.5"><IconButton onClick={() => setEditorSong(song)} disabled={song.is_global} title="Edit">Edit</IconButton><IconButton onClick={() => addToService(song)} title="Add to service">Add to service</IconButton><IconButton onClick={() => favourite(song)} title="Add to favourites">{song.is_favourite ? '★' : '☆'}</IconButton><IconButton onClick={() => duplicate(song)} title="Duplicate">Duplicate</IconButton><IconButton onClick={() => exportSong(song)} title="Export">Export</IconButton><IconButton onClick={() => archive(song)} disabled={song.is_global} danger title="Archive">Archive</IconButton></div><details className="rounded-lg border border-[#1D3042] bg-[#0A1622] p-3 md:col-span-5"><summary className="cursor-pointer text-xs text-[#83D3E7]">View / preview lyrics</summary><div className="mt-3 grid gap-2 sm:grid-cols-2">{(song.sections || []).map(section => <div key={section.id} className="rounded-lg bg-[#101F2D] p-3"><p className="text-xs font-semibold text-[#83D3E7]">{section.label}</p><p className="mt-2 whitespace-pre-line font-serif text-sm leading-relaxed text-[#D2DEE8]">{section.lyrics}</p></div>)}</div></details></div>)}</div><div className="flex items-center justify-between text-xs text-[#71879A]"><span>Page {page} of {pages} · {total} records</span><div className="flex gap-2"><button type="button" disabled={page <= 1} onClick={() => setPage(current => current - 1)} className="rounded-lg border border-[#2B3D50] px-3 py-1.5 disabled:opacity-40">Previous</button><button type="button" disabled={page >= pages} onClick={() => setPage(current => current + 1)} className="rounded-lg border border-[#2B3D50] px-3 py-1.5 disabled:opacity-40">Next</button></div></div></section>}</>}</main>{importOpen && <ImportWizard onClose={() => setImportOpen(false)} onImported={() => { loadSongs(); loadCollections(); }} />}</div>;
 }

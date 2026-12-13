@@ -1,973 +1,373 @@
-/**
- * OperatorPage — the main operator/preacher interface.
- *
- * Key differences from the old single-file app:
- *   • API keys come from church settings in Supabase (not localStorage)
- *   • Every verse update is written to live_sessions (multi-device + congregation)
- *   • All verses are saved to the current sermon's sermon_verses
- *   • Congregation URL panel lets the operator share the link or open projection
- *   • White-label colours applied from church settings
- */
-
-import { useState, useEffect, useRef, useCallback } from 'react';
-import { Link } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { supabase } from '../lib/supabase';
 import ShemaBrand from '../components/ShemaBrand';
-import {
-  fetchVerseContent, loadTranslationList, formatReference,
-  buildTranscriptContext, buildPassageContext, exportSessionText,
-  findLastVerse,
-} from '../lib/bibleApi';
-import { claudeDetectReferences, claudeGenerateCrossRefs } from '../lib/claudeApi';
-import {
-  CONFIDENCE_THRESHOLD, TRANSCRIPT_WINDOW_MS, MAX_CONTEXT_PASSAGES,
-  CHUNK_WORD_LIMIT, CHUNK_SILENCE_MS, FREE_TRANSLATIONS, CHAPTER_COUNTS,
-} from '../lib/constants';
-import VerseDisplay          from '../components/VerseDisplay';
-import CrossReferencePanel   from '../components/CrossReferencePanel';
-import DisambiguationModal   from '../components/DisambiguationModal';
-import SelectionPopup        from '../components/SelectionPopup';
-import ProjectionPreview     from '../components/ProjectionPreview';
-import SchedulePanel         from '../components/SchedulePanel';
+import WorkspaceSwitcher from '../components/WorkspaceSwitcher';
+import { supabase } from '../lib/supabase';
+import { fetchVerseContent, formatReference, loadTranslationList } from '../lib/bibleApi';
+import { FREE_TRANSLATIONS } from '../lib/constants';
+import { createSpeechProvider, createShemaVoiceEngine, parseScriptureReferences, getLocalVoiceSettings, createSpeechSessionId, claimSpeechSession, releaseSpeechSession } from '../lib/voiceEngine';
+import { createPresentationChannel, isCurrentPresentationMessage, presentationEnvelope, presentationWorkspaceId } from '../lib/presentationSession';
+import { audienceSongSlide, buildSongPresentation, isSongPresentation, selectSongSlide as selectSongSlideContent, selectedSongSlide } from '../lib/presentationContent';
+import AudienceFullscreen from '../components/AudienceFullscreen';
+
+const SOURCE_TABS = [
+  ['queue', '☷', 'Service queue'], ['scriptures', '▣', 'Scriptures'], ['songs', '♫', 'Songs'],
+  ['hymns', '♪', 'Hymns'], ['media', '▧', 'Media'], ['announcements', '◇', 'Announcements'],
+  ['slides', '▤', 'Custom slides'], ['countdown', '◷', 'Countdown'], ['history', '◌', 'Presentation history'],
+];
+const navItems = [
+  ['/voice', '⌂', 'Voice dashboard'], ['/operator', '✦', 'Live presentation'], ['/service-planner', '☷', 'Service planner'],
+  ['/songs', '♫', 'Songs & hymns'], ['/media', '▧', 'Media library'], ['/themes', '◈', 'Themes'],
+];
+const PANEL = 'rounded-xl border border-[#294156] bg-[#101E2B]';
+const INPUT = 'w-full rounded-lg border border-[#334E64] bg-[#0B1825] px-3 py-2 text-sm text-[#E7F0F6] outline-none placeholder:text-[#6D8497] focus:border-[#83D6E8]';
+const BUTTON = 'rounded-lg border border-[#38556A] px-3 py-2 text-xs font-semibold text-[#D8E5EC] transition hover:border-[#83D6E8] hover:text-white disabled:cursor-not-allowed disabled:opacity-40';
+const PRIMARY = 'rounded-lg bg-[#83D6E8] px-3 py-2 text-xs font-semibold text-[#07131D] transition hover:bg-[#A7E6F2] disabled:cursor-not-allowed disabled:opacity-40';
+
+function objectValue(value) {
+  if (!value) return {};
+  if (typeof value === 'object') return value;
+  try { return JSON.parse(value); } catch { return {}; }
+}
+function listData(result) {
+  const value = result?.data;
+  if (Array.isArray(value)) return value;
+  return value?.data || value?.items || [];
+}
+function contentFromServiceItem(item) {
+  const body = objectValue(item?.content_json);
+  const itemType = String(item?.item_type || body.item_type || '').toLowerCase();
+  if (['song', 'hymn'].includes(itemType)) {
+    const content = buildSongPresentation({
+      id: item?.source_id || item?.id,
+      title: item?.title || body.title,
+      artist: body.snapshot_artist || body.artist || body.author,
+      hymn_number: body.hymn_number || body.hymnNumber,
+      sections: body.sections || body.snapshot_sections,
+      sequence: body.sequence || body.snapshot_sequence,
+      lyrics: body.lyrics || body.text,
+    }, itemType, 'service');
+    return { ...content, serviceItemId: item?.id, item };
+  }
+  return {
+    id: item?.id, serviceItemId: item?.id,
+    type: itemType === 'hymn' ? 'hymn' : itemType === 'song' ? 'song' : itemType || 'announcement',
+    title: item?.title || body.title || 'Untitled item',
+    subtitle: body.snapshot_artist || body.artist || body.author || itemType || 'Prepared item',
+    reference: body.reference || body.snapshot_reference || '',
+    text: body.text || body.lyrics || '', sections: body.sections || body.sequence || [],
+    source: 'service', item,
+  };
+}
+function contentFromSong(song, type) {
+  return buildSongPresentation(song, type || song.song_type || 'song', 'library');
+}
+function contentFromMedia(item) {
+  return {
+    id: item.id, type: 'media', title: item.title || item.file_name || 'Media item',
+    subtitle: item.media_type || item.mime_type || 'Media', mediaType: item.media_type || item.mime_type || '',
+    storageUrl: item.storage_url || item.url || item.source_url || '', sourceUrl: item.source_url || item.storage_url || item.url || '',
+    source: 'media', media: item,
+  };
+}
+function statusLabel(session, preparedService) {
+  if (session?.status === 'ended') return 'Ended';
+  if (session?.output_status === 'live' || session?.status === 'live') return 'Live';
+  if (preparedService) return 'Scheduled';
+  return 'Standby';
+}
+
+function ContentPreview({ content, emptyMessage }) {
+  if (!content) return <div className="flex min-h-[290px] flex-col items-center justify-center rounded-xl border border-dashed border-[#36556A] bg-[#0B1825] px-6 text-center"><div className="text-3xl text-[#4E8192]">✦</div><p className="mt-3 max-w-xs text-sm text-[#9DB1C0]">{emptyMessage}</p></div>;
+  if (content.type === 'media') return <div className="overflow-hidden rounded-xl border border-[#36556A] bg-[#0B1825]">{content.storageUrl && String(content.mediaType).startsWith('image') ? <img src={content.storageUrl} alt={content.title} className="aspect-video w-full object-contain bg-black" /> : <div className="flex aspect-video items-center justify-center text-5xl text-[#83D6E8]">▧</div>}<div className="border-t border-[#294156] px-4 py-3"><p className="font-semibold text-white">{content.title}</p><p className="mt-1 text-xs text-[#8EA5B6]">{content.subtitle}</p></div></div>;
+  if (content.type === 'scripture') return <div className="rounded-xl border border-[#36556A] bg-[#17334B] px-6 py-8 text-center"><p className="text-[10px] uppercase tracking-[.24em] text-[#83D6E8]">{content.translationName || 'Scripture'}</p><p className="mt-3 font-serif text-2xl leading-relaxed text-white">{content.text || 'Reference loaded'}</p><p className="mt-5 text-sm font-semibold text-[#A8DDE9]">{content.reference}</p></div>;
+  const sections = Array.isArray(content.sections) ? content.sections : [];
+  return <div className="rounded-xl border border-[#36556A] bg-[#17334B] px-6 py-6"><p className="text-[10px] uppercase tracking-[.24em] text-[#83D6E8]">{content.type}</p><p className="mt-2 text-xl font-semibold text-white">{content.title}</p><p className="mt-1 text-xs text-[#AFC3D0]">{content.subtitle}</p>{sections.length ? <div className="mt-5 space-y-3">{sections.slice(0, 4).map((section, index) => <div key={section.id || index} className="rounded-lg bg-[#0E2538] px-4 py-3"><p className="text-[10px] uppercase tracking-[.18em] text-[#83D6E8]">{section.label || section.name || 'Section ' + (index + 1)}</p><p className="mt-2 whitespace-pre-line font-serif text-sm leading-relaxed text-[#F1F6F8]">{section.lyrics || section.text || section.content || ''}</p></div>)}</div> : content.text ? <p className="mt-5 whitespace-pre-line font-serif text-lg leading-relaxed text-[#F1F6F8]">{content.text}</p> : <p className="mt-5 text-sm text-[#9DB1C0]">No prepared text is attached to this item yet.</p>}</div>;
+}
+
+function SongSectionPicker({ content, liveContent, onSelect }) {
+  if (!isSongPresentation(content)) return null;
+  const liveSlideId = liveContent?.slideId || liveContent?.id;
+  return <div className="mt-3 space-y-2"><div className="flex items-center justify-between"><p className="text-[10px] uppercase tracking-[.18em] text-[#83D6E8]">Lyrics arrangement</p><span className="text-[11px] text-[#8198A9]">{content.slides.length} slides</span></div><div className="space-y-2">{content.slides.map((slide, index) => <button key={slide.slideId} type="button" onClick={() => onSelect(index)} className={'w-full rounded-lg border px-3 py-2 text-left transition ' + (index === Number(content.selectedSlideIndex || 0) ? 'border-[#83D6E8] bg-[#21465D]' : 'border-[#294156] bg-[#0B1825] hover:border-[#83D6E8]')}><div className="flex items-center justify-between gap-2"><span className="text-xs font-semibold text-white">{slide.sectionLabel}</span><span className="text-[10px] text-[#8198A9]">Slide {index + 1}{slide.slideId === liveSlideId ? ' · LIVE' : ''}</span></div><p className="mt-1 whitespace-pre-line text-xs leading-5 text-[#BFD0DA]">{slide.lyrics}</p></button>)}</div></div>;
+}
+
+function AudiencePreview({ content, outputStatus, theme }) {
+  const background = theme?.background_color || '#102C45';
+  const text = theme?.text_color || '#FFFFFF';
+  const accent = theme?.accent_color || '#83D6E8';
+  return <div className="relative aspect-video overflow-hidden rounded-xl border border-[#36556A]" style={{ background }}>{outputStatus === 'blackout' ? <div className="flex h-full items-center justify-center text-xs uppercase tracking-[.24em] text-[#334A5A]">Blackout</div> : !content ? <div className="flex h-full flex-col items-center justify-center px-5 text-center text-[#8198A9]"><span className="text-2xl text-[#4E8192]">▣</span><p className="mt-2 text-sm">No live content. Prepare an item and select Send to Live.</p></div> : content.type === 'media' && content.storageUrl && String(content.mediaType).startsWith('image') ? <img src={content.storageUrl} alt={content.title} className="h-full w-full object-contain" /> : <div className="flex h-full flex-col items-center justify-center px-6 text-center"><p className="text-[9px] uppercase tracking-[.3em]" style={{ color: accent }}>{content.reference || content.sectionLabel || content.type}</p><p className="mt-3 max-w-[90%] whitespace-pre-line font-serif text-xl font-semibold leading-relaxed" style={{ color: text }}>{content.lyrics || content.text || content.title}</p><p className="mt-3 text-xs font-semibold" style={{ color: accent }}>{content.title}</p></div>}</div>;
+}
 
 export default function OperatorPage() {
-  const { profile, church, branch, signOut, isLocalMode } = useAuth();
+  const { activeWorkspace, isLocalMode, signOut } = useAuth();
+  const [searchParams] = useSearchParams();
+  const requestedServiceId = searchParams.get('service_id');
+  const [sourceTab, setSourceTab] = useState('scriptures');
+  const [services, setServices] = useState([]);
+  const [preparedService, setPreparedService] = useState(null);
+  const [songs, setSongs] = useState([]);
+  const [hymns, setHymns] = useState([]);
+  const [media, setMedia] = useState([]);
+  const [themes, setThemes] = useState([]);
+  const [activeTheme, setActiveTheme] = useState(null);
+  const [session, setSession] = useState(null);
+  const [previewContent, setPreviewContent] = useState(null);
+  const [liveContent, setLiveContent] = useState(null);
+  const [outputStatus, setOutputStatus] = useState('standby');
+  const [queue, setQueue] = useState([]);
+  const [history, setHistory] = useState([]);
+  const [query, setQuery] = useState('');
+  const [manualReference, setManualReference] = useState('');
+  const [translationList, setTranslationList] = useState(FREE_TRANSLATIONS);
+  const [translation, setTranslation] = useState(FREE_TRANSLATIONS[0]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [voiceListening, setVoiceListening] = useState(false);
+  const [voiceTranscript, setVoiceTranscript] = useState('');
+  const [interimTranscript, setInterimTranscript] = useState('');
+  const [detectedScripture, setDetectedScripture] = useState('');
+  const [voiceError, setVoiceError] = useState('');
+  const [recognitionMode, setRecognitionMode] = useState('manual');
+  const [recognitionProvider] = useState(() => getLocalVoiceSettings().provider || 'automatic');
+  const [localVoiceModel] = useState(() => getLocalVoiceSettings().model || 'base');
+  const [announcementText, setAnnouncementText] = useState('');
+  const [slideText, setSlideText] = useState('');
+  const [countdownMinutes, setCountdownMinutes] = useState('5');
+  const [projectionOpen, setProjectionOpen] = useState(false);
+  const [audienceFullscreenOpen, setAudienceFullscreenOpen] = useState(false);
+  const sessionRef = useRef(null);
+  const revisionRef = useRef(0);
+  const channelRef = useRef(null);
+  const recognitionRef = useRef(null);
+  const recognitionSessionIdRef = useRef(null);
+  const engineRef = useRef(null);
+  if (!engineRef.current) engineRef.current = createShemaVoiceEngine({ availableTranslations: FREE_TRANSLATIONS.map(item => item.id) });
 
-  // ── Verse state ───────────────────────────────────────────
-  const [currentVerse,   setCurrentVerse]   = useState(null);
-  const [isLoadingVerse, setIsLoadingVerse] = useState(false);
-  const [crossRefs,      setCrossRefs]      = useState([]);
-  const [isLoadingXRefs, setIsLoadingXRefs] = useState(false);
-  const [disambigQueue,  setDisambigQueue]  = useState([]);
+  const workspaceId = presentationWorkspaceId(activeWorkspace, 'local');
+  const projectionUrl = window.location.origin + '/projection/local?workspace=' + encodeURIComponent(workspaceId) + '&session=' + encodeURIComponent(session?.id || 'local-operator');
+  const publishChannel = useCallback((payload) => channelRef.current?.postMessage(presentationEnvelope({ workspaceId, sessionId: sessionRef.current?.id || 'local-operator', serviceId: preparedService?.id || null, type: payload.type || 'state', revision: revisionRef.current, payload })), [preparedService?.id, workspaceId]);
 
-  // ── Translations ──────────────────────────────────────────
-  const [translations,        setTranslations]        = useState(FREE_TRANSLATIONS);
-  const [selectedTranslation, setSelectedTranslation] = useState(FREE_TRANSLATIONS[0]);
-
-  // ── Sermon ────────────────────────────────────────────────
-  const [sermon,     setSermon]     = useState(null); // current Supabase sermon row
-  const [sermonTitle, setSermonTitle] = useState('');
-
-  // ── Voice ─────────────────────────────────────────────────
-  const [isListening,    setIsListening]    = useState(false);
-  const [liveTranscript, setLiveTranscript] = useState('');
-  const [isProcessingNLP, setIsProcessingNLP] = useState(false);
-
-  // ── UI ────────────────────────────────────────────────────
-  const [displayMode,      setDisplayMode]      = useState('projection');
-  const [activeTab,        setActiveTab]        = useState('display');
-  const [manualInput,      setManualInput]      = useState('');
-  const [isManualLoading,  setIsManualLoading]  = useState(false);
-  const [error,            setError]            = useState(null);
-  const [session,          setSession]          = useState([]);
-  const [showCongLink,     setShowCongLink]     = useState(false);
-  const [copied,           setCopied]           = useState(false);
-  const [showSettings,     setShowSettings]     = useState(false);
-  const [settingsAnthKey,  setSettingsAnthKey]  = useState('');
-  const [settingsBibleKey, setSettingsBibleKey] = useState('');
-  const [settingsSaving,   setSettingsSaving]   = useState(false);
-  const [settingsSaved,    setSettingsSaved]    = useState(false);
-  const [selectionPopup,   setSelectionPopup]   = useState(null);
-  const [projFontSize,     setProjFontSize]     = useState(3);
-  const [isProjecting,     setIsProjecting]     = useState(false);
-  const [toast,            setToast]            = useState(null);
-  const toastTimerRef = useRef(null);
-
-  // ── Refs ──────────────────────────────────────────────────
-  const recognitionRef      = useRef(null);
-  const transcriptChunksRef = useRef([]);
-  const passageContextRef   = useRef([]);
-  const processingLockRef   = useRef(false);
-  const chunkBufferRef      = useRef('');
-  const chunkTimerRef       = useRef(null);
-  const currentVerseRef     = useRef(null);
-  const broadcastRef        = useRef(null);
-  const projWindowRef       = useRef(null);
-  const projCheckRef        = useRef(null);
-  currentVerseRef.current = currentVerse; // always reflects latest render
-
-  // ── BroadcastChannel — projection sync across tabs ────────
   useEffect(() => {
-    const bc = new BroadcastChannel('bible-live');
-    broadcastRef.current = bc;
-    return () => {
-      bc.close();
-      broadcastRef.current = null;
-      clearInterval(projCheckRef.current);
+    engineRef.current?.resetContext();
+    return () => { if (recognitionSessionIdRef.current) releaseSpeechSession(recognitionSessionIdRef.current, recognitionRef.current); recognitionRef.current?.stop?.(); recognitionRef.current?.dispose?.(); recognitionRef.current = null; recognitionSessionIdRef.current = null; channelRef.current?.close?.(); };
+  }, [activeWorkspace?.id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!activeWorkspace?.id && !isLocalMode) return undefined;
+    async function loadLibraries() {
+      setLoading(true);
+      const [serviceResult, songResult, hymnalResult, mediaResult, themeResult, translations] = await Promise.all([
+        isLocalMode ? Promise.resolve({ data: { data: [] } }) : supabase.voiceServices.list({ page: 1, page_size: 50, status: 'draft,scheduled,ready,in_progress' }),
+        isLocalMode ? Promise.resolve({ data: { data: [] } }) : supabase.voiceSongs.list({ page: 1, page_size: 50 }),
+        isLocalMode ? Promise.resolve({ data: { data: [] } }) : supabase.voiceSongs.list({ page: 1, page_size: 50, type: 'hymn' }),
+        isLocalMode ? Promise.resolve({ data: { data: [] } }) : supabase.voiceMedia.list({ page: 1, page_size: 50 }),
+        isLocalMode ? Promise.resolve({ data: [] }) : supabase.voiceThemes.list(),
+        loadTranslationList(''),
+      ]);
+      if (cancelled) return;
+      setServices(listData(serviceResult)); setSongs(listData(songResult)); setHymns(listData(hymnalResult)); setMedia(listData(mediaResult));
+      const themeList = listData(themeResult);
+      setThemes(themeList); setActiveTheme(themeList.find(item => item.is_default) || themeList[0] || null);
+      setTranslationList(translations.length ? translations : FREE_TRANSLATIONS); setLoading(false);
+    }
+    loadLibraries().catch(nextError => { if (!cancelled) { setLoading(false); setError(nextError.message || 'Could not load presentation libraries.'); } });
+    return () => { cancelled = true; };
+  }, [activeWorkspace?.id, isLocalMode]);
+
+  useEffect(() => {
+    const channel = createPresentationChannel(workspaceId, session?.id || 'local-operator');
+    channelRef.current = channel;
+    if (channel) channel.onmessage = ({ data }) => {
+      if (!isCurrentPresentationMessage(data, { workspaceId, sessionId: session?.id || 'local-operator', revision: revisionRef.current })) return;
+      const payload = data.payload || data;
+      if (payload.type === 'clear') { setLiveContent(null); setOutputStatus('cleared'); }
+      if (payload.type === 'blackout') { setLiveContent(null); setOutputStatus('blackout'); }
+      if (payload.type === 'restore' && payload.content) { setLiveContent(payload.content); setOutputStatus('live'); }
+      if (payload.type === 'live' && payload.content) { setLiveContent(payload.content); setOutputStatus('live'); }
     };
-  }, []);
+    return () => channel?.close?.();
+  }, [session?.id, workspaceId]);
 
-  const branchQuery  = branch?.id ? `?branch=${encodeURIComponent(branch.id)}` : '';
-  const congUrl      = church ? `${window.location.origin}/c/${church.slug}${branchQuery}` : '';
-  const projUrl      = church ? `${window.location.origin}/projection/${church.id}?fontSize=${projFontSize}${branch?.id ? `&branch=${encodeURIComponent(branch.id)}` : ''}` : '';
-  const colors       = { primary: church?.primary_color, bg: church?.bg_color, text: church?.text_color };
-  const anthropicKey = church?.anthropic_key || localStorage.getItem('bible_app_anthropic_key') || '';
-
-  function openProjectionWindow() {
-    const win = window.open(projUrl, 'projection', 'width=1920,height=1080,menubar=no,toolbar=no,location=no,status=no');
-    projWindowRef.current = win;
-    setIsProjecting(true);
-    clearInterval(projCheckRef.current);
-    projCheckRef.current = setInterval(() => {
-      if (!projWindowRef.current || projWindowRef.current.closed) {
-        setIsProjecting(false);
-        projWindowRef.current = null;
-        clearInterval(projCheckRef.current);
-      }
-    }, 1000);
-    // Re-send current verse once the projection page has mounted its BroadcastChannel listener
-    if (currentVerseRef.current) {
-      setTimeout(() => {
-        broadcastRef.current?.postMessage({ type: 'verse', verse: currentVerseRef.current });
-      }, 1200);
-    }
-  }
-
-  // ── Auto-open settings if no API key found ────────────────
   useEffect(() => {
-    if (!church?.anthropic_key && !localStorage.getItem('bible_app_anthropic_key')) {
-      setShowSettings(true);
-    }
-  }, [church, branch, isLocalMode]);
+    if (!requestedServiceId || !services.length) return;
+    const found = services.find(item => item.id === requestedServiceId);
+    if (found) loadService(found);
+  }, [requestedServiceId, services.length]);
 
-  // ── Load translations + create/load sermon on mount ──────
-  useEffect(() => {
-    if (!church) return;
-
-    loadTranslationList(church.apibible_key).then(list => {
-      setTranslations(list);
-      if (church.default_translation) {
-        const found = list.find(t => t.id === church.default_translation);
-        if (found) setSelectedTranslation(found);
-      }
-    });
-
-    // In local mode there's no Supabase — just set a default sermon title
+  const ensureSession = useCallback(async (serviceId = preparedService?.id || null, start = false) => {
+    if (sessionRef.current && ((serviceId && sessionRef.current.service_id === serviceId) || (!serviceId && !sessionRef.current.service_id))) return sessionRef.current;
     if (isLocalMode) {
-      const title = `Sermon — ${new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}`;
-      setSermonTitle(title);
-      return;
+      const local = { id: 'local-operator', service_id: serviceId, status: start ? 'live' : 'standby', output_status: start ? 'live' : 'standby', state_revision: 0 };
+      sessionRef.current = local; setSession(local); return local;
     }
+    const result = await supabase.voicePresentation.createSession({ service_id: serviceId || undefined, mode: serviceId ? 'scheduled' : 'ad_hoc', start });
+    if (result.error) throw result.error;
+    const next = result.data?.session;
+    sessionRef.current = next; revisionRef.current = Number(next?.state_revision || 0); setSession(next);
+    if (result.data?.state) { setQueue(result.data.state.queue || []); setLiveContent(result.data.state.live || null); setPreviewContent(result.data.state.preview || null); setOutputStatus(result.data.state.output_status || 'standby'); }
+    return next;
+  }, [isLocalMode, preparedService?.id]);
 
-    // Create a sermon for today (or find existing one from today)
-    const today = new Date().toISOString().split('T')[0];
-    let sermonQuery = supabase
-      .from('sermons')
-      .select('*')
-      .eq('church_id', church.id)
-      .eq('sermon_date', today)
-      .order('created_at', { ascending: false })
-      .limit(1);
-    if (branch?.id) sermonQuery = sermonQuery.eq('branch_id', branch.id);
-    sermonQuery.then(async ({ data }) => {
-        if (data?.length) {
-          setSermon(data[0]);
-          setSermonTitle(data[0].title);
-        } else {
-          const title = `Sermon — ${new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}`;
-          const { data: newSermon } = await supabase
-            .from('sermons')
-            .insert({ church_id: church.id, branch_id: branch?.id || null, title })
-            .select()
-            .single();
-          setSermon(newSermon);
-          setSermonTitle(newSermon?.title ?? title);
+  async function loadService(service) {
+    try {
+      setError(''); setPreparedService(service); setQueue(service.items || []);
+      if (isLocalMode) { await ensureSession(service.id, false); return; }
+      const result = await supabase.voicePresentation.createSession({ service_id: service.id, mode: 'scheduled', start: false });
+      if (result.error) throw result.error;
+      const next = result.data?.session;
+      sessionRef.current = next; revisionRef.current = Number(next?.state_revision || 0); setSession(next);
+      setQueue(result.data?.state?.queue || service.items || []); setPreviewContent(result.data?.state?.preview || null); setLiveContent(result.data?.state?.live || null); setOutputStatus(result.data?.state?.output_status || 'standby');
+      setNotice('Loaded ' + service.title + '. The audience remains unchanged until you select Send to Live.');
+    } catch (nextError) { setError(nextError.message || 'Could not load this service.'); }
+  }
+  async function startIndependent() {
+    try { setError(''); setPreparedService(null); setQueue([]); await ensureSession(null, true); setOutputStatus('standby'); setNotice('Independent presentation ready. Prepare an item and send it to the audience.'); }
+    catch (nextError) { setError(nextError.message || 'Could not start an independent presentation.'); }
+  }
+  async function updatePresentationState(nextState) {
+    const current = await ensureSession();
+    const nextRevision = revisionRef.current;
+    if (isLocalMode) { revisionRef.current += 1; return current; }
+    const result = await supabase.voicePresentation.updateState(current.id, nextState, nextRevision);
+    if (result.error) throw result.error;
+    const updated = result.data?.session; revisionRef.current = Number(updated?.state_revision || nextRevision + 1); sessionRef.current = updated || current; setSession(updated || current); return updated || current;
+  }
+  async function sendToLive(content = previewContent) {
+    if (!content) return;
+    try {
+      setError(''); await ensureSession(preparedService?.id || null, true);
+      const liveSlide = isSongPresentation(content) ? audienceSongSlide(content) : content;
+      await updatePresentationState({ preview: content, live: liveSlide, output_status: 'live', live_item_id: content.serviceItemId || null, current_item_id: content.serviceItemId || null, theme_id: activeTheme?.id || null, theme: activeTheme || null });
+      setPreviewContent(content); setLiveContent(liveSlide); setOutputStatus('live'); setHistory(previous => [liveSlide, ...previous.filter(item => item.id !== liveSlide.id)].slice(0, 30)); publishChannel({ type: 'live', content: liveSlide, theme: activeTheme });
+    } catch (nextError) { setError(nextError.message || 'Could not send content to the audience.'); }
+  }
+  async function clearOutput(status = 'cleared') {
+    try { await updatePresentationState({ live: null, output_status: status }); setLiveContent(null); setOutputStatus(status); publishChannel({ type: status === 'blackout' ? 'blackout' : 'clear' }); }
+    catch (nextError) { setError(nextError.message || 'Could not update audience output.'); }
+  }
+  async function restoreOutput() {
+    const previous = history.find(item => item.id !== liveContent?.id);
+    if (!previous) return;
+    await sendToLive(previous); publishChannel({ type: 'restore', content: previous });
+  }
+  function exitAudienceFullscreen() {
+    setAudienceFullscreenOpen(false);
+    if (document.fullscreenElement) document.exitFullscreen?.().catch?.(() => {});
+  }
+  function selectSongSlide(index) {
+    setPreviewContent(current => selectSongSlideContent(current, index));
+  }
+  async function movePresentationSlide(direction, commit = false) {
+    const source = commit && liveContent?.arrangementSlides ? liveContent : previewContent;
+    if (!source?.arrangementSlides && !isSongPresentation(source)) return;
+    const slides = source.arrangementSlides || source.slides;
+    const currentIndex = Number(source.slideIndex ?? source.selectedSlideIndex ?? 0);
+    const nextIndex = Math.max(0, Math.min(slides.length - 1, currentIndex + direction));
+    if (commit && liveContent?.arrangementSlides) {
+      const wrapper = isSongPresentation(previewContent) ? previewContent : { ...previewContent, slides };
+      const nextPreview = selectSongSlideContent(wrapper, nextIndex);
+      setPreviewContent(nextPreview);
+      await sendToLive(nextPreview);
+    } else if (isSongPresentation(source)) {
+      setPreviewContent(current => selectSongSlideContent(current, nextIndex));
+    }
+  }
+  async function endPresentation() {
+    try {
+      if (session?.id && !isLocalMode) await supabase.voicePresentation.endSession(session.id);
+      setOutputStatus('ended'); setLiveContent(null); setSession(previous => previous ? { ...previous, status: 'ended', output_status: 'ended' } : previous); publishChannel({ type: 'clear' });
+    } catch (nextError) { setError(nextError.message || 'Could not end the presentation.'); }
+  }
+  async function loadScripture(referenceText) {
+    const parsed = parseScriptureReferences(referenceText || '');
+    const ref = parsed[0];
+    if (!ref) { setError('Use a reference such as John 3:16 or Romans chapter 8.'); return; }
+    try {
+      setLoading(true); setError('');
+      const response = await fetchVerseContent('', translation, ref.book, ref.chapter, ref.verseStart, ref.verseEnd || ref.verseStart);
+      const content = { id: 'scripture-' + ref.book + '-' + ref.chapter + '-' + ref.verseStart, type: 'scripture', title: formatReference(ref), reference: formatReference(ref), translationName: translation.abbreviation || translation.name, text: response.text, verses: response.verses };
+      setPreviewContent(content); setDetectedScripture(content.reference); setSourceTab('scriptures'); return content;
+    } catch (nextError) { setError('Could not retrieve ' + formatReference(ref) + '. ' + nextError.message); }
+    finally { setLoading(false); }
+  }
+  const moveScripture = async direction => {
+    if (previewContent?.type !== 'scripture') return;
+    const ref = parseScriptureReferences(previewContent.reference || '')[0];
+    if (ref) await loadScripture(ref.book + ' ' + ref.chapter + ':' + Math.max(1, ref.verseStart + direction));
+  };
+  const moveLiveScripture = async direction => {
+    const source = liveContent?.type === 'scripture' ? liveContent : previewContent?.type === 'scripture' ? previewContent : null;
+    if (!source) return;
+    const ref = parseScriptureReferences(source.reference || '')[0];
+    if (!ref) return;
+    const next = await loadScripture(ref.book + ' ' + ref.chapter + ':' + Math.max(1, ref.verseStart + direction));
+    if (next) await sendToLive(next);
+  };
+  const startListening = useCallback(async () => {
+    if (voiceListening) return;
+    setVoiceError('');
+    const sessionId = createSpeechSessionId('operator');
+    const recognition = createSpeechProvider({
+      provider: recognitionProvider,
+      model: localVoiceModel,
+      language: 'en-US',
+      onStatus: (status, details = {}) => { if (status === 'listening') setVoiceListening(true); if (status === 'loading' || status === 'downloading') setNotice('Preparing local speech recognition…'); if (status === 'processing') setNotice('Processing speech locally…'); if (status === 'audio') setNotice('Microphone is active. Speak a full Bible reference such as John 3:16.'); if (status === 'no_result') setVoiceError(details.heardSound ? 'Audio was detected but no words were returned.' : 'No microphone sound was detected.'); },
+      onInterim: text => setInterimTranscript(text),
+      onFinal: async spoken => {
+        setVoiceTranscript(previous => (previous + ' ' + spoken).trim()); setInterimTranscript('');
+        const detected = engineRef.current.detect(spoken); const ref = detected.reference || parseScriptureReferences(spoken)[0];
+        if (ref) { const label = formatReference(ref); setDetectedScripture(label); if (recognitionMode === 'automatic') await loadScripture(label); else setNotice('Detected ' + label + '. Review it in the editor, then choose Send to Live.'); }
+        else setVoiceError('I heard “' + spoken + '”, but could not identify a Bible reference.');
+      },
+      onError: (value, details = {}) => {
+        if (details.provider === 'whisper-local' && details.stage === 'transcription_failed') {
+          setVoiceError('Whisper transcription error: ' + value + '. Restart listening after correcting the model configuration.');
+          return;
         }
-      });
-  }, [church, branch, isLocalMode]);
-
-  // ── Persist sermon title change (debounced) ───────────────
-  const titleTimerRef = useRef(null);
-  function handleTitleChange(val) {
-    setSermonTitle(val);
-    if (isLocalMode) return;
-    clearTimeout(titleTimerRef.current);
-    titleTimerRef.current = setTimeout(async () => {
-      if (sermon?.id) {
-        await supabase.from('sermons').update({ title: val }).eq('id', sermon.id);
-      }
-    }, 800);
-  }
-
-  // ── Push verse to live_sessions + sermon_verses ──────────
-  const pushVerseToSupabase = useCallback(async (verse) => {
-    if (!church || isLocalMode) return;
-    // live_sessions: upsert (the row is created once in SetupPage)
-    await supabase.from('live_sessions').upsert({
-      church_id:       church.id,
-      branch_id:       branch?.id || null,
-      verse_text:      verse.text,
-      verse_reference: verse.reference,
-      translation_name: verse.translationName,
-      verses:          verse.verses ?? [],
-      is_cleared:      false,
-      updated_at:      new Date().toISOString(),
-    }, { onConflict: 'church_id,branch_id' });
-
-    // sermon_verses: append
-    if (sermon?.id) {
-      await supabase.from('sermon_verses').insert({
-        sermon_id:       sermon.id,
-        reference:       verse.reference,
-        book:            verse.book,
-        chapter:         verse.chapter,
-        verse_start:     verse.verseStart,
-        verse_end:       verse.verseEnd,
-        verse_text:      verse.text,
-        verses:          verse.verses ?? [],
-        translation_name: verse.translationName,
-      });
-    }
-  }, [church, branch, sermon, isLocalMode]);
-
-  // ── Toast notification ────────────────────────────────────
-  function showToast(msg) {
-    setToast(msg);
-    clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => setToast(null), 2500);
-  }
-
-  // ── Translation voice command detection ───────────────────
-  // Matches "switch to KJV", "use King James", "change to World English", etc.
-  // No API call — pure pattern matching against the available translation list.
-  const SWITCH_INTENT = /\b(switch|change|use|go\s+to|read\s+in|read\s+that\s+in|read\s+it\s+in|set|select|try)\b/i;
-  const SKIP_WORDS    = new Set(['version', 'translation', 'bible', 'the', 'standard', 'international', 'literal', 'basic']);
-
-  function detectTranslationCommand(text) {
-    if (!SWITCH_INTENT.test(text)) return null;
-    const lower = text.toLowerCase();
-
-    for (const t of translations) {
-      // Abbreviation match — highest priority (e.g. "KJV", "WEB", "ASV")
-      if (new RegExp(`\\b${t.abbreviation.toLowerCase()}\\b`).test(lower)) return t;
-    }
-    for (const t of translations) {
-      // Name-word match: require at least 1 significant word from the translation name
-      const words = t.name.toLowerCase().split(/\s+/).filter(w => w.length > 3 && !SKIP_WORDS.has(w));
-      if (words.length > 0 && words.some(w => lower.includes(w))) return t;
-    }
-    return null;
-  }
-
-  // ── Load and display verse ────────────────────────────────
-  // translationOverride lets callers (e.g. voice translation switch) pass a
-  // translation directly without waiting for the selectedTranslation state to settle.
-  const loadAndDisplayVerse = useCallback(async (ref, translationOverride) => {
-    if (processingLockRef.current) return;
-    processingLockRef.current = true;
-    setIsLoadingVerse(true);
-    setError(null);
-    const translation = translationOverride || selectedTranslation;
-    try {
-      const result    = await fetchVerseContent(church?.apibible_key, translation, ref.book, ref.chapter, ref.verseStart, ref.verseEnd);
-      const reference = formatReference(ref);
-      const verse = {
-        book: ref.book, chapter: ref.chapter,
-        verseStart: ref.verseStart, verseEnd: ref.verseEnd ?? ref.verseStart,
-        text: result.text, verses: result.verses,
-        reference, translationName: translation.name,
-        timestamp: Date.now(),
-      };
-      setCurrentVerse(verse);
-      broadcastRef.current?.postMessage({ type: 'verse', verse });
-      setSession(prev => [...prev, verse]);
-      passageContextRef.current = [...passageContextRef.current, verse].slice(-MAX_CONTEXT_PASSAGES);
-      processingLockRef.current = false; // release early — Supabase write doesn't need the lock
-      pushVerseToSupabase(verse);        // fire-and-forget
-
-      // Cross-refs — async, non-blocking
-      setIsLoadingXRefs(true);
-      setCrossRefs([]);
-      claudeGenerateCrossRefs(anthropicKey, reference, result.text)
-        .then(async xrefData => {
-          const enriched = await Promise.allSettled(
-            (xrefData.crossReferences ?? []).map(async xref => {
-              try {
-                const r = await fetchVerseContent(church?.apibible_key, selectedTranslation, xref.book, xref.chapter, xref.verseStart, xref.verseEnd);
-                return { ...xref, text: r.text };
-              } catch { return xref; }
-            })
-          );
-          setCrossRefs(enriched.filter(r => r.status === 'fulfilled').map(r => r.value));
-        })
-        .catch(err => console.warn('Cross-ref error:', err.message))
-        .finally(() => setIsLoadingXRefs(false));
-
-    } catch (err) {
-      const notFound = /404|not found|no verse|failed to fetch|networkerror/i.test(err.message);
-      setError(notFound
-        ? `${formatReference(ref)} is not available.`
-        : `Could not load verse: ${err.message}`
-      );
-    } finally {
-      setIsLoadingVerse(false);
-      processingLockRef.current = false;
-    }
-  }, [church, selectedTranslation, pushVerseToSupabase]);
-
-  // ── Navigation commands ───────────────────────────────────
-  const NAV_PATTERNS = [
-    { re: /\bnext\s+chapter\b/i,                            action: 'nextChapter'  },
-    { re: /\b(?:previous|prev|go\s+back\s+a?)\s+chapter\b/i, action: 'prevChapter' },
-    { re: /\b(?:last|final)\s+chapter\b/i,                  action: 'lastChapter'  },
-    { re: /\bfirst\s+chapter\b/i,                           action: 'firstChapter' },
-    { re: /\bnext\s+verse\b/i,                              action: 'nextVerse'    },
-    { re: /\b(?:previous|prev)\s+verse\b/i,                 action: 'prevVerse'    },
-    { re: /\b(?:last|final)\s+verse\b/i,                    action: 'lastVerse'    },
-    { re: /\bfirst\s+verse\b/i,                             action: 'firstVerse'   },
-    { re: /^\s*next\s*$/i,                                  action: 'nextVerse'    },
-    { re: /^\s*(?:previous|prev|go\s+back)\s*$/i,           action: 'prevVerse'    },
-  ];
-
-  function resolveNavRef(action, verse) {
-    if (!verse) return null;
-    const { book, chapter, verseStart } = verse;
-    if (action === 'nextVerse')    return { book, chapter, verseStart: verseStart + 1 };
-    if (action === 'prevVerse')    return { book, chapter, verseStart: Math.max(1, verseStart - 1) };
-    if (action === 'firstVerse')   return { book, chapter, verseStart: 1 };
-    if (action === 'nextChapter')  return { book, chapter: chapter + 1, verseStart: 1 };
-    if (action === 'prevChapter')  return { book, chapter: Math.max(1, chapter - 1), verseStart: 1 };
-    if (action === 'firstChapter') return { book, chapter: 1, verseStart: 1 };
-    if (action === 'lastChapter')  return { book, chapter: CHAPTER_COUNTS[book] ?? chapter, verseStart: 1 };
-    // 'lastVerse' is handled asynchronously in the callers
-    return null;
-  }
-
-  async function resolveLastVerse(verse) {
-    if (!verse) return null;
-    const last = await findLastVerse(church?.apibible_key, selectedTranslation, verse.book, verse.chapter);
-    return { book: verse.book, chapter: verse.chapter, verseStart: last };
-  }
-
-  // ── NLP ───────────────────────────────────────────────────
-  const processChunk = useCallback(async (chunk) => {
-    if (!chunk.trim() || !anthropicKey) return;
-
-    // Check for translation switch commands — instant, no API call
-    const translationMatch = detectTranslationCommand(chunk);
-    if (translationMatch) {
-      setSelectedTranslation(translationMatch);
-      showToast(`Switched to ${translationMatch.name} (${translationMatch.abbreviation})`);
-      if (currentVerseRef.current) {
-        await loadAndDisplayVerse(currentVerseRef.current, translationMatch);
-      }
-      return;
-    }
-
-    // Check for navigation commands first — no (or one) API call needed
-    for (const { re, action } of NAV_PATTERNS) {
-      if (re.test(chunk)) {
-        const nav = action === 'lastVerse'
-          ? await resolveLastVerse(currentVerseRef.current)
-          : resolveNavRef(action, currentVerseRef.current);
-        if (nav) { await loadAndDisplayVerse(nav); return; }
-        break;
-      }
-    }
-
-    setIsProcessingNLP(true);
-    try {
-      const result = await claudeDetectReferences(
-        anthropicKey,
-        buildTranscriptContext(transcriptChunksRef.current, TRANSCRIPT_WINDOW_MS),
-        buildPassageContext(passageContextRef.current, MAX_CONTEXT_PASSAGES),
-        chunk
-      );
-      for (const ref of result.references ?? []) {
-        if (ref.confidence >= CONFIDENCE_THRESHOLD) { await loadAndDisplayVerse(ref); break; }
-        else if (ref.confidence >= 0.5) setDisambigQueue(prev => [...prev, ref]);
-      }
-    } catch (err) { console.warn('NLP error:', err.message); }
-    finally { setIsProcessingNLP(false); }
-  }, [church, loadAndDisplayVerse]);
-
-  const flushChunkBuffer = useCallback(() => {
-    const chunk = chunkBufferRef.current.trim();
-    if (!chunk) return;
-    chunkBufferRef.current = '';
-    const now = Date.now();
-    transcriptChunksRef.current.push({ text: chunk, timestamp: now });
-    transcriptChunksRef.current = transcriptChunksRef.current.filter(c => c.timestamp > now - TRANSCRIPT_WINDOW_MS);
-    processChunk(chunk);
-  }, [processChunk]);
-
-  // ── Voice recognition ─────────────────────────────────────
-  const startListening = useCallback(() => {
-    const SR = window.SpeechRecognition ?? window.webkitSpeechRecognition;
-    if (!SR) { setError('Speech recognition requires Chrome or Edge.'); return; }
-    const rec = new SR();
-    rec.continuous = true; rec.interimResults = true; rec.lang = 'en-US';
-    recognitionRef.current = rec;
-    rec.onresult = event => {
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        if (event.results[i].isFinal) {
-          const spoken = event.results[i][0].transcript;
-          chunkBufferRef.current += ' ' + spoken;
-          setLiveTranscript(prev => prev + ' ' + spoken);
-          clearTimeout(chunkTimerRef.current);
-          chunkTimerRef.current = setTimeout(flushChunkBuffer, CHUNK_SILENCE_MS);
-          if (chunkBufferRef.current.trim().split(/\s+/).length >= CHUNK_WORD_LIMIT) flushChunkBuffer();
-        }
-      }
-    };
-    rec.onerror = e => {
-      if (e.error === 'no-speech' || e.error === 'aborted') return;
-      if (e.error === 'network') {
-        // Chrome's Web Speech API requires internet — stop gracefully
-        rec.onend = null;
-        recognitionRef.current = null;
-        setIsListening(false);
-        setError('Speech recognition requires an internet connection (Chrome sends audio to Google\'s servers). Use the manual input box instead.');
-        return;
-      }
-      setError(`Mic: ${e.error}`);
-    };
-    rec.onend = () => { if (recognitionRef.current === rec) try { rec.start(); } catch {} };
-    rec.start();
-    setIsListening(true);
-  }, [flushChunkBuffer]);
-
-  const stopListening = useCallback(() => {
-    if (recognitionRef.current) {
-      recognitionRef.current.onend = null;
-      recognitionRef.current.stop();
-      recognitionRef.current = null;
-    }
-    clearTimeout(chunkTimerRef.current);
-    flushChunkBuffer();
-    setIsListening(false);
-  }, [flushChunkBuffer]);
-
-  // ── Clear display ─────────────────────────────────────────
-  async function clearDisplay() {
-    setCurrentVerse(null);
-    broadcastRef.current?.postMessage({ type: 'clear' });
-    if (church && !isLocalMode) {
-      await supabase.from('live_sessions').upsert(
-        { church_id: church.id, branch_id: branch?.id || null, is_cleared: true, updated_at: new Date().toISOString() },
-        { onConflict: 'church_id,branch_id' }
-      );
-    }
-  }
-
-  // ── Direct reference parser — no API call ────────────────
-  // Handles "John 3:16", "1 Cor 13:4-7", "Ps 23:1", etc.
-  function parseDirectRef(input) {
-    const m = input.trim().match(
-      /^((?:\d\s*)?[A-Za-z][A-Za-z\s]*?)\s+(\d+):(\d+)(?:\s*[-–—]\s*(\d+))?\s*$/
-    );
-    if (!m) return null;
-    const raw  = m[1].trim().replace(/^(\d)\s*/, (_, n) => n + ' ');
-    const book = raw.replace(/\b\w/g, c => c.toUpperCase());
-    if (!CHAPTER_COUNTS[book]) return null;
-    const chapter    = parseInt(m[2], 10);
-    const verseStart = parseInt(m[3], 10);
-    const verseEnd   = m[4] ? parseInt(m[4], 10) : verseStart;
-    if (chapter < 1 || verseStart < 1) return null;
-    return { book, chapter, verseStart, verseEnd };
-  }
-
-  // ── Manual lookup ─────────────────────────────────────────
-  async function handleManualSubmit(e) {
-    e.preventDefault();
-    const input = manualInput.trim();
-    if (!input || isManualLoading) return;
-
-    // Translation switch — no Anthropic key needed
-    const translationMatch = detectTranslationCommand(input);
-    if (translationMatch) {
-      setSelectedTranslation(translationMatch);
-      showToast(`Switched to ${translationMatch.name} (${translationMatch.abbreviation})`);
-      if (currentVerseRef.current) await loadAndDisplayVerse(currentVerseRef.current, translationMatch);
-      setManualInput('');
-      return;
-    }
-
-    // Navigation commands — no Anthropic key needed
-    for (const { re, action } of NAV_PATTERNS) {
-      if (re.test(input)) {
-        const nav = action === 'lastVerse'
-          ? await resolveLastVerse(currentVerseRef.current)
-          : resolveNavRef(action, currentVerseRef.current);
-        if (nav) { await loadAndDisplayVerse(nav); setManualInput(''); }
-        else setError('No verse loaded yet — load a verse first to navigate.');
-        return;
-      }
-    }
-
-    // Direct parse — skip Claude entirely for explicit references
-    const direct = parseDirectRef(input);
-    if (direct) {
-      await loadAndDisplayVerse(direct);
-      setManualInput('');
-      return;
-    }
-
-    setIsManualLoading(true); setError(null);
-    try {
-      const result = await claudeDetectReferences(anthropicKey, '', '', input);
-      const refs = result.references ?? [];
-      if (!refs.length) setError(`Could not parse "${input}" as a Bible reference.`);
-      else { await loadAndDisplayVerse(refs[0]); setManualInput(''); }
-    } catch (err) {
-      const msg = err.message ?? '';
-      if (/credit balance|too low|billing/i.test(msg))
-        setError('Anthropic API credits exhausted — please top up at console.anthropic.com.');
-      else
-        setError(`Lookup failed: ${msg}`);
-    }
-    finally { setIsManualLoading(false); }
-  }
-
-  // ── Cross-ref click-through ───────────────────────────────
-  function handleSelectCrossRef(ref) {
-    if (ref.text) {
-      const verse = { ...ref, text: ref.text, verses: [], translationName: selectedTranslation.name, timestamp: Date.now() };
-      setCurrentVerse(verse); setActiveTab('display');
-      pushVerseToSupabase(verse);
-    } else {
-      loadAndDisplayVerse({ book: ref.book, chapter: ref.chapter, verseStart: ref.verseStart, verseEnd: ref.verseEnd });
-    }
-  }
-
-  // ── Text-selection → verse preview ───────────────────────
-  async function handleMouseUp(e) {
-    // Ignore clicks inside inputs/buttons/the popup itself
-    const tag = e.target?.tagName;
-    if (['INPUT','TEXTAREA','SELECT','BUTTON','A'].includes(tag)) return;
-    if (e.target?.closest?.('[data-selection-popup]')) return;
-
-    const selection = window.getSelection();
-    const text = selection?.toString().trim();
-    if (!text || text.length < 4) { setSelectionPopup(null); return; }
-    if (!anthropicKey) return;
-
-    const range = selection.rangeCount ? selection.getRangeAt(0) : null;
-    if (!range) return;
-    const rect = range.getBoundingClientRect();
-    if (!rect.width && !rect.height) return;
-
-    const x = rect.left + rect.width / 2;
-    const y = rect.top;                   // fixed-position: viewport coords
-
-    setSelectionPopup({ x, y, text, loading: true, verse: null });
-
-    try {
-      const result = await claudeDetectReferences(anthropicKey, '', buildPassageContext(passageContextRef.current, MAX_CONTEXT_PASSAGES), text);
-      const ref = result.references?.[0];
-      if (ref && ref.confidence >= 0.5) {
-        const apiBibleKey = church?.apibible_key || localStorage.getItem('bible_app_apibible_key') || '';
-        const content = await fetchVerseContent(apiBibleKey, selectedTranslation, ref.book, ref.chapter, ref.verseStart, ref.verseEnd);
-        setSelectionPopup(prev => prev ? {
-          ...prev, loading: false,
-          verse: {
-            ...ref,
-            text: content.text,
-            verses: content.verses ?? [],
-            reference: formatReference(ref),
-            translationName: selectedTranslation.name,
-            timestamp: Date.now(),
-          },
-        } : null);
-      } else {
-        setSelectionPopup(prev => prev ? { ...prev, loading: false, verse: null } : null);
-      }
-    } catch {
-      setSelectionPopup(null);
-    }
-  }
-
-  function confirmSelectionVerse(verse) {
-    setCurrentVerse(verse);
-    setSession(prev => [...prev, verse]);
-    passageContextRef.current = [...passageContextRef.current, verse].slice(-MAX_CONTEXT_PASSAGES);
-    pushVerseToSupabase(verse);
-    setActiveTab('display');
-    setSelectionPopup(null);
-    window.getSelection()?.removeAllRanges();
-
-    // Generate cross-refs non-blocking
-    setIsLoadingXRefs(true);
-    setCrossRefs([]);
-    const apiBibleKey = church?.apibible_key || localStorage.getItem('bible_app_apibible_key') || '';
-    claudeGenerateCrossRefs(anthropicKey, verse.reference, verse.text)
-      .then(async xrefData => {
-        const enriched = await Promise.allSettled(
-          (xrefData.crossReferences ?? []).map(async xref => {
-            try {
-              const r = await fetchVerseContent(apiBibleKey, selectedTranslation, xref.book, xref.chapter, xref.verseStart, xref.verseEnd);
-              return { ...xref, text: r.text };
-            } catch { return xref; }
-          })
-        );
-        setCrossRefs(enriched.filter(r => r.status === 'fulfilled').map(r => r.value));
-      })
-      .catch(() => {})
-      .finally(() => setIsLoadingXRefs(false));
-  }
-
-  // ── Save API keys (localStorage always; Supabase when available) ──
-  async function handleSaveApiKeys(e) {
-    e.preventDefault();
-    setSettingsSaving(true);
-    const anthKey   = settingsAnthKey.trim();
-    const bibleKey  = settingsBibleKey.trim();
-    // Always persist to localStorage so app works without Supabase schema
-    if (anthKey)  localStorage.setItem('bible_app_anthropic_key', anthKey);
-    if (bibleKey) localStorage.setItem('bible_app_apibible_key',  bibleKey);
-    // Also try to save to Supabase (silently ignore if tables don't exist yet)
-    if (church?.id && !isLocalMode) {
-      const updates = {};
-      if (anthKey)  updates.anthropic_key = anthKey;
-      if (bibleKey) updates.apibible_key  = bibleKey;
-      if (Object.keys(updates).length) {
-        await supabase.from('churches').update(updates).eq('id', church.id).then(() => {});
-      }
-    }
-    setSettingsSaving(false);
-    setSettingsSaved(true);
-    setTimeout(() => window.location.reload(), 800);
-  }
-
-  const broadcast = useCallback((msg) => {
-    broadcastRef.current?.postMessage(msg);
-  }, []);
-
-  function scheduleLoadVerse(ref) {
-    setActiveTab('display');
-    loadAndDisplayVerse(ref);
-  }
-
-  const TAB_LABELS = { schedule: 'Schedule', display: 'Verse', crossrefs: 'Cross-Refs', history: 'History', transcript: 'Transcript' };
-  const DISPLAY_MODES = { projection: 'Projection', sidepanel: 'Side Panel', mobile: 'Mobile' };
-
-  return (
-    <div className="min-h-screen flex flex-col overflow-hidden" style={{ background: church?.bg_color || '#0a1520', color: church?.text_color || '#f5ead6' }}
-      onMouseUp={handleMouseUp}>
-
-      <SelectionPopup
-        popup={selectionPopup}
-        onDisplay={confirmSelectionVerse}
-        onDismiss={() => { setSelectionPopup(null); window.getSelection()?.removeAllRanges(); }}
-        colors={colors}
-      />
-
-      <DisambiguationModal
-        item={disambigQueue[0] ?? null}
-        onAccept={item => { setDisambigQueue(prev => prev.filter(i => i !== item)); loadAndDisplayVerse(item); }}
-        onDismiss={() => setDisambigQueue(prev => prev.slice(1))}
-      />
-
-      {/* ── Header ─────────────────────────────────────────── */}
-      <header className="border-b border-[#1e3050] px-4 py-2 flex items-center gap-3 shrink-0" style={{ background: church?.bg_color ? church.bg_color + 'ee' : '#0d1b2a' }}>
-        <ShemaBrand size="sm" />
-        <span className="h-5 w-px bg-[#243444]" />
-        {church?.logo_url
-          ? <img src={church.logo_url} alt={church.name} className="h-7 w-auto" />
-          : <span className="text-xl select-none" style={{ color: church?.primary_color || '#d4af37' }}>✝</span>
-        }
-        <input
-          value={sermonTitle}
-          onChange={e => handleTitleChange(e.target.value)}
-          className="font-serif text-sm bg-transparent border-b border-transparent hover:border-[#2a3a4a] focus:border-[#d4af37] focus:outline-none text-[#c8b89a] w-48 truncate"
-          title="Click to rename this sermon"
-        />
-
-        <div className="flex items-center gap-2 text-xs font-sans ml-auto">
-          {isProcessingNLP && <span className="bg-blue-900/50 text-blue-300 border border-blue-800 px-2 py-0.5 rounded-full animate-pulse">Detecting…</span>}
-          {isLoadingVerse  && <span className="bg-amber-900/50 text-amber-300 border border-amber-800 px-2 py-0.5 rounded-full animate-pulse">Loading…</span>}
-          <span className={`flex items-center gap-1.5 ${isListening ? 'text-green-400' : 'text-[#4a5a6a]'}`}>
-            <span className={`w-2 h-2 rounded-full ${isListening ? 'bg-green-400 animate-pulse' : 'bg-[#3a4a5a]'}`} />
-            {isListening ? 'Live' : 'Paused'}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          {/* Translation */}
-          <select value={selectedTranslation.id} onChange={e => { const t = translations.find(t => t.id === e.target.value); if (t) setSelectedTranslation(t); }}
-            className="bg-[#1a2a3a] border border-[#243444] text-[#c8b89a] font-sans text-xs rounded-lg px-2 py-1.5 focus:outline-none hidden sm:block max-w-[110px]">
-            {translations.length > FREE_TRANSLATIONS.length ? (
-              <>
-                <optgroup label="Free">
-                  {FREE_TRANSLATIONS.map(t => <option key={t.id} value={t.id}>{t.abbreviation}</option>)}
-                </optgroup>
-                <optgroup label="API.Bible">
-                  {translations.filter(t => t.source === 'apibible').map(t => <option key={t.id} value={t.id}>{t.abbreviation}</option>)}
-                </optgroup>
-              </>
-            ) : FREE_TRANSLATIONS.map(t => <option key={t.id} value={t.id}>{t.abbreviation}</option>)}
-          </select>
-
-          {/* Display mode */}
-          <div className="bg-[#1a2a3a] rounded-lg p-0.5 border border-[#243444] hidden md:flex">
-            {Object.entries(DISPLAY_MODES).map(([mode, label]) => (
-              <button key={mode} onClick={() => setDisplayMode(mode)}
-                className={`px-2.5 py-1 rounded-md font-sans text-xs transition-colors ${displayMode === mode ? 'text-[#0d1b2a] font-semibold' : 'text-[#6a7a8a] hover:text-[#c8b89a]'}`}
-                style={displayMode === mode ? { background: church?.primary_color || '#d4af37' } : {}}>
-                {label}
-              </button>
-            ))}
-          </div>
-
-          {/* Congregation link */}
-          <button onClick={() => setShowCongLink(p => !p)}
-            className={`px-2.5 py-1.5 rounded-lg font-sans text-xs font-medium border transition-colors ${showCongLink ? 'border-[#d4af37]/40 text-[#d4af37] bg-[#d4af37]/10' : 'border-[#243444] text-[#6a7a8a] bg-[#1a2a3a] hover:text-[#c8b89a]'}`}
-            title="Congregation & projection links">
-            🔗 Share
-          </button>
-
-          {/* Listen */}
-          <button onClick={isListening ? stopListening : startListening}
-            className={`px-3 py-1.5 rounded-lg font-sans text-xs font-semibold border transition-colors ${isListening ? 'bg-red-950 hover:bg-red-900 text-red-300 border-red-800' : 'bg-green-950 hover:bg-green-900 text-green-300 border-green-800'}`}>
-            {isListening ? 'Stop' : 'Listen'}
-          </button>
-
-          {/* Nav */}
-          <Link to="/admin"   className="text-[#3a4a5a] hover:text-[#8a8a8a] font-sans text-xs px-1 transition-colors hidden sm:inline">Admin</Link>
-          <Link to="/dashboard" className="text-[#3a4a5a] hover:text-[#8a8a8a] font-sans text-xs px-1 transition-colors hidden sm:inline">Dashboard</Link>
-          {profile?.role === 'super_admin' && <Link to="/superadmin" className="text-[#d4af37] hover:text-[#f5ead6] font-sans text-xs px-1 transition-colors hidden sm:inline">Super Admin</Link>}
-          <Link to="/archive" className="text-[#3a4a5a] hover:text-[#8a8a8a] font-sans text-xs px-1 transition-colors hidden sm:inline">Archive</Link>
-          <button
-            onClick={() => { setShowSettings(p => !p); setSettingsSaved(false); setSettingsAnthKey(''); setSettingsBibleKey(''); }}
-            title="API key settings"
-            className={`font-sans text-sm px-1 transition-colors ${showSettings ? 'text-[#d4af37]' : 'text-[#3a4a5a] hover:text-[#8a8a8a]'}`}>
-            ⚙
-          </button>
-          <button onClick={signOut} className="text-[#3a4a5a] hover:text-red-400 font-sans text-xs px-1 transition-colors">Sign out</button>
-        </div>
-      </header>
-
-      {/* ── Congregation / projection link panel ─────────────── */}
-      {showCongLink && (
-        <div className="bg-[#0d1b2a] border-b border-[#1e3050] px-4 py-3 shrink-0 space-y-2">
-          <div className="flex flex-wrap gap-4 text-sm font-sans">
-            <div>
-              <p className="text-[#5a6a7a] text-xs uppercase tracking-wider mb-1">Congregation view</p>
-              <div className="flex items-center gap-2">
-                <span className="text-[#c8b89a] bg-[#1a2a3a] border border-[#243444] px-3 py-1 rounded-lg text-xs">{congUrl}</span>
-                <button onClick={() => { navigator.clipboard.writeText(congUrl); setCopied(true); setTimeout(() => setCopied(false), 1500); }}
-                  className="text-xs text-[#d4af37] hover:underline">{copied ? 'Copied!' : 'Copy'}</button>
-              </div>
-            </div>
-            <div>
-              <p className="text-[#5a6a7a] text-xs uppercase tracking-wider mb-1">Projection screen</p>
-              <button onClick={openProjectionWindow}
-                className="text-xs text-[#d4af37] hover:underline bg-[#1a2a3a] border border-[#243444] px-3 py-1 rounded-lg">
-                Open projection window ↗
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ── API key settings panel ───────────────────────────── */}
-      {showSettings && (
-        <div className="bg-[#0d1b2a] border-b border-[#1e3050] px-4 py-3 shrink-0">
-          <form onSubmit={handleSaveApiKeys} className="max-w-xl space-y-3">
-            <p className="text-[#c8b89a] font-sans text-xs font-semibold uppercase tracking-wider">Update API Keys</p>
-            {!anthropicKey && (
-              <p className="text-amber-400 font-sans text-xs bg-amber-950/40 border border-amber-900/50 rounded-lg px-3 py-2">
-                No Anthropic key found — enter your key below to enable verse detection and cross-references.
-              </p>
-            )}
-            <div className="flex gap-3">
-              <div className="flex-1">
-                <label className="block text-[#5a6a7a] font-sans text-xs mb-1">
-                  Anthropic key {anthropicKey && <span className="text-green-500">✓ saved</span>}
-                </label>
-                <input
-                  type="password" value={settingsAnthKey} onChange={e => setSettingsAnthKey(e.target.value)}
-                  placeholder={anthropicKey ? 'sk-ant-… (leave blank to keep current)' : 'sk-ant-api03-…  (required)'}
-                  autoComplete="off"
-                  className="w-full bg-[#1a2a3a] border border-[#243444] rounded-lg px-3 py-2 font-sans text-sm text-[#f5ead6] placeholder-[#3a4a5a] focus:outline-none focus:border-[#d4af37]"
-                />
-              </div>
-              <div className="flex-1">
-                <label className="block text-[#5a6a7a] font-sans text-xs mb-1">API.Bible key</label>
-                <input
-                  type="password" value={settingsBibleKey} onChange={e => setSettingsBibleKey(e.target.value)}
-                  placeholder="optional"
-                  autoComplete="off"
-                  className="w-full bg-[#1a2a3a] border border-[#243444] rounded-lg px-3 py-2 font-sans text-sm text-[#f5ead6] placeholder-[#3a4a5a] focus:outline-none focus:border-[#d4af37]"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={settingsSaving || (!settingsAnthKey.trim() && !settingsBibleKey.trim())}
-                className="self-end bg-[#d4af37] hover:bg-[#c4a030] disabled:opacity-40 disabled:cursor-not-allowed text-[#0d1b2a] font-sans font-semibold px-4 py-2 rounded-lg text-sm transition-colors shrink-0"
-              >
-                {settingsSaving ? 'Saving…' : settingsSaved ? '✓ Saved' : 'Save'}
-              </button>
-            </div>
-            <p className="text-[#3a4a5a] font-sans text-xs">Saving reloads the page to apply the new key.</p>
-          </form>
-        </div>
-      )}
-
-      {/* ── Toast ─────────────────────────────────────────────── */}
-      {toast && (
-        <div className="bg-emerald-950 border-b border-emerald-900 px-4 py-2 shrink-0">
-          <p className="text-emerald-300 font-sans text-sm">{toast}</p>
-        </div>
-      )}
-
-      {/* ── Error banner ──────────────────────────────────────── */}
-      {error && (
-        <div className="bg-red-950 border-b border-red-900 px-4 py-2 flex items-center justify-between gap-4 shrink-0">
-          <p className="text-red-300 font-sans text-sm">{error}</p>
-          <button onClick={() => setError(null)} className="text-red-600 hover:text-red-400 text-lg">×</button>
-        </div>
-      )}
-
-      {/* ── Body ─────────────────────────────────────────────── */}
-      <div className="flex flex-1 overflow-hidden">
-        <main className={`flex flex-col overflow-hidden ${displayMode === 'projection' ? 'w-[480px] xl:w-[540px] shrink-0 border-r border-[#1e3050]' : displayMode === 'sidepanel' ? 'max-w-2xl flex-1 border-r border-[#1e3050]' : 'flex-1'}`}>
-
-          {/* Tab bar */}
-          <div className="flex border-b border-[#1e3050] bg-[#0d1b2a] shrink-0">
-            {Object.entries(TAB_LABELS).map(([tab, label]) => (
-              <button key={tab} onClick={() => setActiveTab(tab)}
-                className={`px-4 py-2.5 font-sans text-xs font-medium transition-colors border-b-2 flex items-center gap-1.5 ${activeTab === tab ? 'border-[#d4af37] text-[#d4af37]' : 'border-transparent text-[#4a5a6a] hover:text-[#8a8a8a]'}`}
-                style={activeTab === tab ? { borderColor: church?.primary_color || '#d4af37', color: church?.primary_color || '#d4af37' } : {}}>
-                {label}
-                {tab === 'crossrefs' && crossRefs.length > 0 && <span className="bg-[#d4af37]/20 text-[#d4af37] text-xs rounded-full px-1.5 py-px">{crossRefs.length}</span>}
-                {tab === 'history'   && session.length > 0     && <span className="bg-[#1e3050] text-[#6a7a8a] text-xs rounded-full px-1.5 py-px">{session.length}</span>}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex-1 overflow-y-auto p-4 flex flex-col">
-
-            {/* Schedule tab */}
-            {activeTab === 'schedule' && (
-              <SchedulePanel
-                onLoadVerse={scheduleLoadVerse}
-                onBroadcast={broadcast}
-                colors={colors}
-              />
-            )}
-
-            {/* Verse tab */}
-            {activeTab === 'display' && (
-              <>
-                <VerseDisplay verse={currentVerse} mode={displayMode} colors={colors} />
-                <div className="pt-4 border-t border-[#1e3050] mt-auto space-y-2">
-                  <form onSubmit={handleManualSubmit} className="flex gap-2">
-                    <input type="text" value={manualInput} onChange={e => setManualInput(e.target.value)}
-                      placeholder="Type a reference — e.g. John 3:16-18 or Romans 8"
-                      className="flex-1 bg-[#1a2a3a] border border-[#243444] rounded-lg px-3 py-2 font-sans text-sm text-[#f5ead6] placeholder-[#3a4a5a] focus:outline-none focus:border-[#d4af37]" />
-                    <button type="submit" disabled={isManualLoading || !manualInput.trim()}
-                      className="font-sans font-semibold px-4 py-2 rounded-lg text-sm transition-colors text-[#0d1b2a] disabled:opacity-40 disabled:cursor-not-allowed"
-                      style={{ background: church?.primary_color || '#d4af37' }}>
-                      {isManualLoading ? '…' : 'Go'}
-                    </button>
-                  </form>
-                  {session.length > 0 && (
-                    <div className="flex gap-3">
-                      <button onClick={() => exportSessionText(session)} className="text-[#4a5a6a] hover:text-[#8a8a8a] font-sans text-xs transition-colors">Export .txt</button>
-                      <span className="text-[#2a3a4a]">·</span>
-                      <button onClick={clearDisplay} className="text-[#4a5a6a] hover:text-red-400 font-sans text-xs transition-colors">Clear display</button>
-                    </div>
-                  )}
-                </div>
-              </>
-            )}
-
-            {/* Cross-refs tab */}
-            {activeTab === 'crossrefs' && (
-              isLoadingXRefs
-                ? <p className="text-center py-10 text-[#4a5a6a] font-sans text-sm animate-pulse">Generating cross-references…</p>
-                : <CrossReferencePanel crossRefs={crossRefs} onSelectRef={handleSelectCrossRef} />
-            )}
-
-            {/* History tab */}
-            {activeTab === 'history' && (
-              <>
-                <div className="flex items-center justify-between mb-3 shrink-0">
-                  <h3 className="text-[#5a6a7a] font-sans text-xs uppercase tracking-wider">Session History</h3>
-                  {session.length > 0 && <button onClick={() => exportSessionText(session)} className="text-[#4a5a6a] hover:text-[#d4af37] font-sans text-xs transition-colors">Export .txt</button>}
-                </div>
-                {session.length === 0
-                  ? <p className="text-[#4a5a6a] font-sans text-sm text-center py-10 italic">No passages displayed yet.</p>
-                  : (
-                    <div className="space-y-2">
-                      {[...session].reverse().map((v, i) => (
-                        <div key={i} onClick={() => { setCurrentVerse(v); setActiveTab('display'); }}
-                          className="bg-[#0d1b2a] border border-[#1e3050] hover:border-[#d4af37]/30 rounded-lg px-4 py-3 cursor-pointer transition-colors">
-                          <div className="flex items-center justify-between mb-1">
-                            <span className="text-[#d4af37] font-sans text-sm font-semibold">{v.reference}</span>
-                            <span className="text-[#4a5a6a] font-sans text-xs">{new Date(v.timestamp).toLocaleTimeString()}</span>
-                          </div>
-                          <p className="text-[#7a8a9a] font-serif text-xs line-clamp-1">"{v.text}"</p>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-              </>
-            )}
-
-            {/* Transcript tab */}
-            {activeTab === 'transcript' && (
-              <>
-                <div className="flex items-center justify-between mb-3 shrink-0">
-                  <h3 className="text-[#5a6a7a] font-sans text-xs uppercase tracking-wider">Live Transcript</h3>
-                  <button onClick={() => { transcriptChunksRef.current = []; setLiveTranscript(''); }}
-                    className="text-[#4a5a6a] hover:text-red-400 font-sans text-xs transition-colors">Clear</button>
-                </div>
-                <div className="bg-[#0d1b2a] border border-[#1e3050] rounded-xl p-4 flex-1 overflow-y-auto min-h-[200px]">
-                  {liveTranscript
-                    ? <p className="text-[#c8b89a] font-serif text-sm leading-relaxed whitespace-pre-wrap">{liveTranscript}</p>
-                    : <p className="text-[#3a4a5a] font-serif text-sm italic">Transcript will appear here while listening…</p>}
-                </div>
-              </>
-            )}
-          </div>
-        </main>
-
-        {/* Projection preview panel */}
-        {displayMode === 'projection' && (
-          <div className="flex-1 overflow-hidden">
-            <ProjectionPreview
-              verse={currentVerse}
-              church={church}
-              fontSize={projFontSize}
-              onFontChange={delta => setProjFontSize(prev => Math.min(5, Math.max(1, prev + delta)))}
-              onClear={clearDisplay}
-              onOpen={openProjectionWindow}
-              isProjecting={isProjecting}
-            />
-          </div>
-        )}
-
-        {/* Side panel cross-refs */}
-        {displayMode === 'sidepanel' && (
-          <aside className="w-80 bg-[#0d1b2a] flex flex-col overflow-hidden shrink-0">
-            <div className="px-4 py-3 border-b border-[#1e3050] shrink-0">
-              <h3 className="font-sans text-xs uppercase tracking-widest font-semibold" style={{ color: church?.primary_color || '#d4af37' }}>Cross-References</h3>
-            </div>
-            <div className="flex-1 overflow-y-auto p-3">
-              {isLoadingXRefs
-                ? <p className="text-center py-8 text-[#4a5a6a] font-sans text-sm animate-pulse">Generating…</p>
-                : <CrossReferencePanel crossRefs={crossRefs} onSelectRef={handleSelectCrossRef} />}
-            </div>
-          </aside>
-        )}
+        if (details.fatal) { setVoiceListening(false); setVoiceError(value === 'not-allowed' ? 'Microphone permission was blocked for this site.' : 'Speech recognition error: ' + value); }
+      },
+    });
+    claimSpeechSession(sessionId, recognition);
+    if (!recognition.supported) { releaseSpeechSession(sessionId, recognition); setVoiceError('This recognition provider is unavailable. Use Voice settings to install Whisper or choose Browser recognition.'); return; }
+    try { if (recognition.initialize) await recognition.initialize(); recognitionRef.current = recognition; recognitionSessionIdRef.current = sessionId; await recognition.start(); } catch (error) { releaseSpeechSession(sessionId, recognition); setVoiceError(error.message || 'Speech recognition could not start.'); }
+  }, [localVoiceModel, recognitionMode, recognitionProvider, voiceListening]);
+  function stopListening() { if (recognitionSessionIdRef.current) releaseSpeechSession(recognitionSessionIdRef.current, recognitionRef.current); recognitionRef.current?.stop?.(); recognitionRef.current?.dispose?.(); recognitionRef.current = null; recognitionSessionIdRef.current = null; setVoiceListening(false); setInterimTranscript(''); }
+  const selectQueueItem = item => { const content = contentFromServiceItem(item); setPreviewContent(content); setNotice('Prepared ' + content.title + '. The audience is unchanged.'); };
+  const visibleSongs = useMemo(() => { const value = query.trim().toLowerCase(); return songs.filter(item => !value || JSON.stringify(item).toLowerCase().includes(value)); }, [songs, query]);
+  const visibleHymns = useMemo(() => { const value = query.trim().toLowerCase(); return hymns.filter(item => !value || JSON.stringify(item).toLowerCase().includes(value)); }, [hymns, query]);
+  const visibleMedia = useMemo(() => { const value = query.trim().toLowerCase(); return media.filter(item => !value || JSON.stringify(item).toLowerCase().includes(value)); }, [media, query]);
+  const sessionTitle = preparedService?.title || (session ? 'Independent presentation' : 'No presentation session');
+
+  return <div className="font-sans flex h-screen min-h-[680px] overflow-hidden bg-[#08131F] text-[#E7EEF5]">
+    <aside className="hidden w-[230px] shrink-0 flex-col border-r border-[#24384C] bg-[#111A25] lg:flex">
+      <div className="border-b border-[#24384C] px-4 py-4"><ShemaBrand size="sm" /><p className="mt-2 text-[10px] uppercase tracking-[.22em] text-[#8198A9]">Voice workspace</p></div>
+      <div className="border-b border-[#24384C] p-3"><WorkspaceSwitcher /></div>
+      <nav className="flex-1 space-y-1 overflow-y-auto p-3"><p className="px-2 py-2 text-[10px] uppercase tracking-[.22em] text-[#71879A]">Shema Voice</p>{navItems.map(([href, icon, label]) => <Link key={href} to={href} className={'flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm ' + (href === '/operator' ? 'bg-[#284B60] text-[#8BDCEC]' : 'text-[#AFC0CF] hover:bg-[#1D3042] hover:text-white')}><span className="w-5 text-center">{icon}</span>{label}</Link>)}<button type="button" onClick={() => signOut()} className="mt-8 flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-[#AFC0CF] hover:bg-[#301E27] hover:text-red-200">↪ Sign out</button></nav>
+    </aside>
+    <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-[#24384C] bg-[#0E1A27] px-4 py-3"><div className="min-w-0 flex-1"><p className="text-[10px] uppercase tracking-[.2em] text-[#83D6E8]">Shema Voice / Live Presentation</p><h1 className="truncate text-lg font-semibold text-white">{sessionTitle}</h1><p className="text-xs text-[#8EA5B6]">{preparedService ? 'Scheduled service' : session ? 'Independent presentation' : 'No service selected'}</p></div><span className="rounded-full border border-[#38576A] px-3 py-1 text-[10px] uppercase tracking-[.16em] text-[#9EDDEA]">{statusLabel(session, preparedService)}</span><button type="button" onClick={() => document.getElementById('service-loader')?.showModal?.()} className={BUTTON}>Load service</button><button type="button" onClick={startIndependent} className={PRIMARY}>Start independent</button><button type="button" onClick={() => { window.open(projectionUrl, 'shema-audience', 'width=1920,height=1080'); setProjectionOpen(true); }} className={BUTTON}>Open audience screen</button>{session && <button type="button" onClick={endPresentation} className="rounded-lg border border-red-900 px-3 py-2 text-xs font-semibold text-red-200 hover:bg-red-950/50">End presentation</button>}</header>
+      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#24384C] bg-[#0B1825] px-4 py-2 text-xs"><span className="text-[#9DB1C0]">{session ? 'Session ready · audience output is independent from editor preview' : 'No service selected. Load a prepared service or start an independent presentation.'}</span><span className="text-[#83D6E8]">{projectionOpen ? '● Audience window opened' : '○ Audience screen not connected'}</span></div>
+      {error && <div className="flex shrink-0 items-center justify-between gap-3 border-b border-red-900 bg-red-950/50 px-4 py-2 text-sm text-red-200"><span>{error}</span><button type="button" onClick={() => setError('')}>×</button></div>}
+      {notice && <div className="shrink-0 border-b border-[#28576A] bg-[#103445] px-4 py-2 text-xs text-[#B9EAF3]">{notice}</div>}
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden p-3 xl:grid-cols-[220px_minmax(380px,1fr)_minmax(390px,1.08fr)]">
+        <section className={PANEL + ' flex min-h-0 flex-col overflow-hidden'}><div className="border-b border-[#294156] px-3 py-3"><p className="text-[10px] uppercase tracking-[.2em] text-[#83D6E8]">Content sources</p></div><div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">{SOURCE_TABS.map(([key, icon, label]) => <button key={key} type="button" onClick={() => { setSourceTab(key); setQuery(''); }} className={'flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs ' + (sourceTab === key ? 'bg-[#28536A] text-[#9BE5F1]' : 'text-[#B1C2CE] hover:bg-[#1D3042]')}><span className="w-5 text-center">{icon}</span>{label}</button>)}</div><div className="border-t border-[#294156] p-3 text-[11px] text-[#8198A9]">Select content here without leaving the control room.</div></section>
+        <section className={PANEL + ' flex min-h-0 flex-col overflow-hidden'}><div className="flex shrink-0 items-center justify-between border-b border-[#294156] px-3 py-3"><div><p className="text-[10px] uppercase tracking-[.2em] text-[#83D6E8]">Editor and preview</p><p className="mt-1 text-xs text-[#8198A9]">Prepare content without changing the audience.</p></div><button type="button" onClick={() => sendToLive()} disabled={!previewContent} className={PRIMARY}>Send to live →</button></div><div className="min-h-0 flex-1 overflow-y-auto p-3">
+          {sourceTab === 'scriptures' && <div className="space-y-3"><div className="flex gap-2"><input className={INPUT} value={manualReference} onChange={event => setManualReference(event.target.value)} onKeyDown={event => event.key === 'Enter' && loadScripture(manualReference)} placeholder="Search Bible reference e.g. John 3:16" /><select className="w-24 rounded-lg border border-[#334E64] bg-[#0B1825] px-2 text-xs text-white" value={translation.id} onChange={event => setTranslation(translationList.find(item => item.id === event.target.value) || translation)}>{translationList.map(item => <option key={item.id} value={item.id}>{item.abbreviation}</option>)}</select></div><button type="button" onClick={() => loadScripture(manualReference)} className={PRIMARY}>Retrieve scripture</button><ContentPreview content={previewContent?.type === 'scripture' ? previewContent : null} emptyMessage="Select a scripture, song, hymn or media item to prepare your presentation." />{previewContent?.type === 'scripture' && <div className="flex items-center justify-center gap-2"><button type="button" onClick={() => moveScripture(-1)} className={BUTTON}>← Previous verse</button><span className="px-2 text-xs text-[#9DB1C0]">{previewContent.reference}</span><button type="button" onClick={() => moveScripture(1)} className={BUTTON}>Next verse →</button></div>}</div>}
+          {sourceTab === 'queue' && <div className="space-y-3">{!preparedService ? <div className="rounded-xl border border-dashed border-[#36556A] p-6 text-center text-sm text-[#9DB1C0]">No service loaded. Use Load service or start an independent presentation.</div> : queue.length ? queue.map(item => <button key={item.id} type="button" onClick={() => selectQueueItem(item)} className="flex w-full items-center justify-between rounded-lg border border-[#294156] bg-[#0B1825] px-3 py-3 text-left hover:border-[#83D6E8]"><span><span className="block text-sm font-semibold text-white">{item.title}</span><span className="mt-1 block text-xs text-[#8198A9]">{item.item_type} · {item.duration_minutes || 0} min</span></span><span className="text-[#83D6E8]">Prepare →</span></button>) : <p className="text-sm text-[#9DB1C0]">This service has no prepared order yet.</p>}{previewContent && <ContentPreview content={isSongPresentation(previewContent) ? selectedSongSlide(previewContent) : previewContent} emptyMessage="" />}{isSongPresentation(previewContent) && <SongSectionPicker content={previewContent} liveContent={liveContent} onSelect={selectSongSlide} />}</div>}
+          {['songs', 'hymns', 'media'].includes(sourceTab) && <div className="space-y-3"><input className={INPUT} value={query} onChange={event => setQuery(event.target.value)} placeholder={'Search ' + sourceTab + '…'} /><div className="space-y-2">{(sourceTab === 'songs' ? visibleSongs : sourceTab === 'hymns' ? visibleHymns : visibleMedia).slice(0, 30).map(item => { const content = sourceTab === 'media' ? contentFromMedia(item) : contentFromSong(item, sourceTab === 'hymns' ? 'hymn' : 'song'); return <button key={item.id} type="button" onClick={() => setPreviewContent(content)} className="flex w-full items-center justify-between rounded-lg border border-[#294156] bg-[#0B1825] px-3 py-3 text-left hover:border-[#83D6E8]"><span><span className="block text-sm font-semibold text-white">{content.title}</span><span className="mt-1 block text-xs text-[#8198A9]">{content.subtitle}</span></span><span className="text-[#83D6E8]">Select</span></button>; })}{!(sourceTab === 'songs' ? visibleSongs : sourceTab === 'hymns' ? visibleHymns : visibleMedia).length && <p className="rounded-lg border border-dashed border-[#36556A] p-6 text-center text-sm text-[#9DB1C0]">No {sourceTab} are available in this workspace yet.</p>}</div>{previewContent && <ContentPreview content={sourceTab === 'media' || !isSongPresentation(previewContent) ? previewContent : selectedSongSlide(previewContent)} emptyMessage="" />}{isSongPresentation(previewContent) && <SongSectionPicker content={previewContent} liveContent={liveContent} onSelect={selectSongSlide} />}</div>}
+          {sourceTab === 'announcements' && <div className="space-y-3"><textarea className={INPUT + ' min-h-28'} value={announcementText} onChange={event => setAnnouncementText(event.target.value)} placeholder="Type an announcement for the audience…" /><button type="button" onClick={() => setPreviewContent({ id: 'announcement-' + Date.now(), type: 'announcement', title: 'Announcement', text: announcementText })} disabled={!announcementText.trim()} className={PRIMARY}>Prepare announcement</button><ContentPreview content={previewContent?.type === 'announcement' ? previewContent : null} emptyMessage="Prepare an announcement for the audience." /></div>}
+          {sourceTab === 'slides' && <div className="space-y-3"><textarea className={INPUT + ' min-h-28'} value={slideText} onChange={event => setSlideText(event.target.value)} placeholder="Enter custom slide text…" /><button type="button" onClick={() => setPreviewContent({ id: 'slide-' + Date.now(), type: 'slide', title: 'Custom slide', text: slideText })} disabled={!slideText.trim()} className={PRIMARY}>Prepare custom slide</button><ContentPreview content={previewContent?.type === 'slide' ? previewContent : null} emptyMessage="Prepare a custom slide for the audience." /></div>}
+          {sourceTab === 'countdown' && <div className="space-y-3"><label className="block text-xs text-[#AFC3D0]">Minutes<input className={INPUT + ' mt-2'} type="number" min="1" value={countdownMinutes} onChange={event => setCountdownMinutes(event.target.value)} /></label><button type="button" onClick={() => setPreviewContent({ id: 'countdown-' + Date.now(), type: 'countdown', title: 'Countdown', text: countdownMinutes + ':00' })} className={PRIMARY}>Prepare countdown</button><ContentPreview content={previewContent?.type === 'countdown' ? previewContent : null} emptyMessage="Prepare a countdown for the audience." /></div>}
+          {sourceTab === 'history' && <div className="space-y-2">{history.length ? history.map(item => <button key={item.id} type="button" onClick={() => setPreviewContent(item)} className="w-full rounded-lg border border-[#294156] bg-[#0B1825] px-3 py-3 text-left"><p className="text-sm font-semibold text-white">{item.title}</p><p className="mt-1 text-xs text-[#8198A9]">{item.sectionLabel || item.reference || item.type}</p></button>) : <p className="rounded-lg border border-dashed border-[#36556A] p-6 text-center text-sm text-[#9DB1C0]">No presentation history yet.</p>}</div>}
+          <div className="mt-4 border-t border-[#294156] pt-3"><div className="flex items-center justify-between"><p className="text-[10px] uppercase tracking-[.18em] text-[#83D6E8]">Voice recognition</p><span className={voiceListening ? 'text-emerald-300' : 'text-[#8198A9]'}>{voiceListening ? '● Listening' : '○ Microphone off'}</span></div><div className="mt-2 flex gap-2"><button type="button" onClick={voiceListening ? stopListening : startListening} className={voiceListening ? 'rounded-lg border border-red-800 bg-red-950/40 px-3 py-2 text-xs font-semibold text-red-200' : PRIMARY}>{voiceListening ? 'Stop listening' : 'Start listening'}</button><select className="rounded-lg border border-[#334E64] bg-[#0B1825] px-2 text-xs text-white" value={recognitionMode} onChange={event => setRecognitionMode(event.target.value)}><option value="manual">Manual confirmation</option><option value="automatic">Automatic presentation</option></select></div><div className="mt-2 rounded-lg bg-[#0B1825] p-3 text-xs"><p className="text-[#8198A9]">Transcript</p><p className="mt-1 min-h-5 text-[#DDEAF1]">{voiceTranscript || interimTranscript || 'Nothing detected yet.'}</p><p className="mt-2 text-[#8198A9]">Detected scripture</p><p className="mt-1 text-[#83D6E8]">{detectedScripture || '—'}</p>{voiceError && <p className="mt-2 text-red-200">{voiceError}</p>}</div></div>
+        </div></section>
+        <section className={PANEL + ' flex min-h-0 flex-col overflow-hidden'}><div className="flex shrink-0 items-center justify-between border-b border-[#294156] px-3 py-3"><div><p className="text-[10px] uppercase tracking-[.2em] text-[#83D6E8]">Audience output</p><p className="mt-1 text-xs text-[#8198A9]">{outputStatus === 'live' ? 'Live now' : outputStatus === 'blackout' ? 'Blackout' : 'Standby'}</p></div><span className="text-xs text-[#83D6E8]">{projectionOpen ? '● Connected' : '○ Standby'}</span></div><div className="min-h-0 flex-1 overflow-y-auto p-3"><AudiencePreview content={liveContent} outputStatus={outputStatus} theme={activeTheme} />{liveContent?.arrangementSlides?.length > 1 && <div className="mt-2 flex items-center justify-between gap-2"><button type="button" onClick={() => movePresentationSlide(-1, true)} className={BUTTON}>← Previous</button><span className="text-xs text-[#9DB1C0]">Slide {Number(liveContent.slideIndex) + 1} of {liveContent.arrangementSlides.length}</span><button type="button" onClick={() => movePresentationSlide(1, true)} className={BUTTON}>Next →</button></div>}<div className="mt-3 grid grid-cols-2 gap-2"><button type="button" onClick={() => clearOutput('cleared')} className={BUTTON}>Clear</button><button type="button" onClick={() => clearOutput('blackout')} className={BUTTON}>Blackout</button><button type="button" onClick={restoreOutput} className={BUTTON}>Restore</button><button type="button" onClick={() => setAudienceFullscreenOpen(true)} className={BUTTON}>Fullscreen</button></div><div className="mt-3 rounded-lg border border-[#294156] bg-[#0B1825] p-3"><label className="text-[10px] uppercase tracking-[.18em] text-[#8198A9]">Theme<select className={INPUT + ' mt-2'} value={activeTheme?.id || ''} onChange={event => { const chosen = themes.find(item => item.id === event.target.value); setActiveTheme(chosen || null); if (chosen) publishChannel({ type: 'theme', theme: chosen }); }}><option value="">Default theme</option>{themes.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label></div><div className="mt-3 rounded-lg border border-[#294156] bg-[#0B1825] p-3"><p className="text-[10px] uppercase tracking-[.18em] text-[#8198A9]">Session controls</p><div className="mt-2 flex gap-2"><button type="button" onClick={() => previewContent?.type === 'scripture' ? moveScripture(-1) : movePresentationSlide(-1, true)} className={BUTTON}>← Previous</button><button type="button" onClick={() => previewContent?.type === 'scripture' ? moveScripture(1) : movePresentationSlide(1, true)} className={BUTTON}>Next →</button></div><p className="mt-3 text-xs text-[#8198A9]">Audience output is committed only by Send to live. Editor changes remain private until then.</p></div></div></section>
       </div>
-
-      {/* Mobile bottom nav */}
-      {displayMode === 'mobile' && (
-        <nav className="bg-[#0d1b2a] border-t border-[#1e3050] flex justify-around py-2 shrink-0">
-          {['display','crossrefs','history'].map(tab => (
-            <button key={tab} onClick={() => setActiveTab(tab)}
-              className={`flex flex-col items-center gap-0.5 px-4 py-1 rounded-lg font-sans text-xs transition-colors ${activeTab === tab ? '' : 'text-[#4a5a6a]'}`}
-              style={activeTab === tab ? { color: church?.primary_color || '#d4af37' } : {}}>
-              <span className="text-lg">{tab === 'display' ? '📖' : tab === 'crossrefs' ? '🔗' : '📋'}</span>
-              <span>{TAB_LABELS[tab]}</span>
-            </button>
-          ))}
-        </nav>
-      )}
-    </div>
-  );
+    </main>
+      <AudienceFullscreen open={audienceFullscreenOpen} content={liveContent} outputStatus={outputStatus} theme={activeTheme} onExit={exitAudienceFullscreen} onPrevious={liveContent?.type === 'scripture' ? () => moveLiveScripture(-1) : liveContent?.arrangementSlides ? () => movePresentationSlide(-1, true) : undefined} onNext={liveContent?.type === 'scripture' ? () => moveLiveScripture(1) : liveContent?.arrangementSlides ? () => movePresentationSlide(1, true) : undefined} />
+    <dialog id="service-loader" className="w-[min(560px,calc(100vw-2rem))] rounded-2xl border border-[#38556A] bg-[#101E2B] p-0 text-[#E7EEF5] backdrop:bg-black/70"><div className="border-b border-[#294156] px-5 py-4"><div className="flex items-center justify-between"><div><p className="text-[10px] uppercase tracking-[.2em] text-[#83D6E8]">Prepared services</p><h2 className="mt-1 text-lg font-semibold text-white">Load a service</h2></div><form method="dialog"><button className={BUTTON}>Close</button></form></div></div><div className="max-h-[60vh] space-y-2 overflow-y-auto p-5">{services.length ? services.map(service => <button key={service.id} type="button" onClick={() => { loadService(service); document.getElementById('service-loader')?.close(); }} className="flex w-full items-center justify-between rounded-lg border border-[#294156] bg-[#0B1825] px-3 py-3 text-left hover:border-[#83D6E8]"><span><span className="block font-semibold text-white">{service.title}</span><span className="mt-1 block text-xs text-[#8198A9]">{service.status} · {(service.items || []).length} prepared items</span></span><span className="text-[#83D6E8]">Load →</span></button>) : <p className="rounded-lg border border-dashed border-[#36556A] p-6 text-center text-sm text-[#9DB1C0]">No prepared services are available. Start an independent presentation instead.</p>}</div></dialog>
+  </div>;
 }

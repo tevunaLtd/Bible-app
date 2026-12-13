@@ -1,0 +1,8 @@
+Options -MultiViews
+RewriteEngine On
+
+# This file belongs only in the Shema Vite document root.
+RewriteCond %{REQUEST_FILENAME} -f [OR]
+RewriteCond %{REQUEST_FILENAME} -d
+RewriteRule ^ - [L]
+RewriteRule ^ index.html [L]

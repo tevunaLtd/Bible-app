@@ -7,6 +7,7 @@ export default function ForgotPasswordPage() {
   const [email, setEmail] = useState('');
   const [error, setError] = useState('');
   const [sent, setSent] = useState(false);
+  const [developmentToken, setDevelopmentToken] = useState('');
   const [loading, setLoading] = useState(false);
   const gold = '#d4af37';
 
@@ -15,17 +16,17 @@ export default function ForgotPasswordPage() {
     setError('');
     setLoading(true);
 
-    const { error: resetError } = await supabase.auth.resetPasswordForEmail(email, {
+    const { data: resetData, error: resetError } = await supabase.auth.resetPasswordForEmail(email, {
       redirectTo: `${window.location.origin}/reset-password`,
     });
 
     if (resetError) {
-      const message = resetError.message?.toLowerCase() || '';
-      setError(message.includes('rate limit') || message.includes('over_email_send_rate_limit')
-        ? 'Supabase has temporarily limited reset emails for this project. Please wait about an hour before trying again, or configure custom SMTP for higher limits.'
-        : resetError.message);
+      setError(resetError.message);
     }
-    else setSent(true);
+    else {
+      setDevelopmentToken(resetData?.development_token || '');
+      setSent(true);
+    }
     setLoading(false);
   }
 
@@ -44,6 +45,13 @@ export default function ForgotPasswordPage() {
               <p className="text-[#c8b89a] font-sans text-sm">
                 Check <span className="text-[#f5ead6]">{email}</span> and open the link. It will take you to the new password screen.
               </p>
+              {developmentToken && (
+                <div className="mt-5 rounded-lg border border-[#806b24] bg-[#2a2615] px-4 py-3 text-left text-[#f5ead6] font-sans text-xs">
+                  <p className="font-semibold text-[#d4af37]">Local development token</p>
+                  <p className="mt-1 break-all select-all">{developmentToken}</p>
+                  <Link to={`/reset-password?token=${encodeURIComponent(developmentToken)}`} className="inline-block mt-2 text-[#d4af37] hover:underline">Open reset screen</Link>
+                </div>
+              )}
               <Link to="/login" className="inline-block mt-6 font-sans text-sm hover:underline" style={{ color: gold }}>
                 Back to sign in
               </Link>

@@ -2,9 +2,11 @@ import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { getSongs } from '../lib/songsDb';
 import { getSchedule, saveSchedule } from '../lib/scheduleDb';
+import { supabase } from '../lib/supabase';
+import { useAuth } from '../contexts/AuthContext';
 import { CHAPTER_COUNTS } from '../lib/constants';
 
-const ICONS = { song: '🎵', scripture: '📖', announcement: '📢' };
+const ICONS = { song: '🎵', scripture: '📖', announcement: '📢', media: '▧' };
 
 function parseRef(input) {
   const m = input.trim().match(
@@ -28,10 +30,12 @@ function formatRef({ book, chapter, verseStart, verseEnd }) {
 }
 
 export default function SchedulePanel({ onLoadVerse, onBroadcast, colors }) {
+  const { isLocalMode } = useAuth();
   const gold = colors?.primary || '#d4af37';
 
   const [items,       setItems]       = useState(() => getSchedule());
   const [activeId,    setActiveId]    = useState(null);
+  const [draggedId,   setDraggedId]   = useState(null);
   const [liveSect,    setLiveSect]    = useState(null);  // { itemId, sectionId }
   const [songs,       setSongs]       = useState([]);
   const [showAdd,     setShowAdd]     = useState(false);
@@ -42,7 +46,19 @@ export default function SchedulePanel({ onLoadVerse, onBroadcast, colors }) {
   const [addTitle,    setAddTitle]    = useState('');
   const [addBody,     setAddBody]     = useState('');
 
-  useEffect(() => { setSongs(getSongs()); }, []);
+  useEffect(() => {
+    let mounted = true;
+    if (isLocalMode) {
+      setSongs(getSongs());
+      return () => { mounted = false; };
+    }
+    supabase.voiceSongs.list({ page_size: 500 }).then(({ data, error }) => {
+      if (!mounted) return;
+      if (!error && Array.isArray(data?.data)) setSongs(data.data);
+      else setSongs(getSongs());
+    });
+    return () => { mounted = false; };
+  }, [isLocalMode]);
 
   function persist(next) {
     setItems(next);
@@ -63,6 +79,18 @@ export default function SchedulePanel({ onLoadVerse, onBroadcast, colors }) {
     if (activeId === id) setActiveId(null);
   }
 
+  function dropItem(targetId) {
+    if (!draggedId || draggedId === targetId) return;
+    const arr = [...items];
+    const from = arr.findIndex(item => item.id === draggedId);
+    const to = arr.findIndex(item => item.id === targetId);
+    if (from < 0 || to < 0) return;
+    const [moved] = arr.splice(from, 1);
+    arr.splice(to, 0, moved);
+    persist(arr);
+    setDraggedId(null);
+  }
+
   function addItem(item) {
     const next = [...items, { ...item, id: crypto.randomUUID() }];
     persist(next);
@@ -77,6 +105,10 @@ export default function SchedulePanel({ onLoadVerse, onBroadcast, colors }) {
   function handleClickItem(item) {
     setActiveId(item.id);
     if (item.type === 'scripture' && item.ref) onLoadVerse(item.ref);
+  }
+
+  function displayMedia(item) {
+    onBroadcast({ type: 'media', title: item.mediaTitle, mediaType: item.mediaType, storageUrl: item.storageUrl, sourceUrl: item.sourceUrl, presentationConfig: item.presentationConfig || {} });
   }
 
   function displaySection(item, section) {
@@ -141,8 +173,13 @@ export default function SchedulePanel({ onLoadVerse, onBroadcast, colors }) {
             return (
               <div
                 key={item.id}
+                draggable
+                onDragStart={() => setDraggedId(item.id)}
+                onDragOver={event => event.preventDefault()}
+                onDrop={() => dropItem(item.id)}
+                onDragEnd={() => setDraggedId(null)}
                 onClick={() => handleClickItem(item)}
-                className="flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer border transition-colors"
+                className={`flex items-center gap-2 px-3 py-2 rounded-lg cursor-grab border transition-colors ${draggedId === item.id ? 'opacity-50' : ''}`}
                 style={{
                   background:  isActive ? gold + '18' : '#0d1b2a',
                   borderColor: isActive ? gold + '55' : '#1e3050',
@@ -152,6 +189,7 @@ export default function SchedulePanel({ onLoadVerse, onBroadcast, colors }) {
                 <span className="font-sans text-xs truncate flex-1">
                   {item.type === 'song'        ? item.songTitle
                    : item.type === 'scripture' ? item.reference
+                   : item.type === 'media' ? item.mediaTitle
                    : item.title}
                 </span>
                 {isLive && <span className="w-1.5 h-1.5 rounded-full bg-red-400 animate-pulse shrink-0" />}
@@ -302,6 +340,14 @@ export default function SchedulePanel({ onLoadVerse, onBroadcast, colors }) {
                   style={{ background: gold }}>
                   Display on screen
                 </button>
+              </div>
+            )}
+
+            {activeItem.type === 'media' && (
+              <div className="space-y-3">
+                <p className="font-sans text-sm font-semibold" style={{ color: gold }}>{activeItem.mediaTitle}</p>
+                <p className="text-[#5a6a7a] font-sans text-xs capitalize">{activeItem.mediaType || 'media'} · preview and live output are separate</p>
+                <button onClick={() => displayMedia(activeItem)} className="px-4 py-1.5 rounded-lg font-sans text-xs font-semibold text-[#0d1b2a]" style={{ background: gold }}>Send to live</button>
               </div>
             )}
           </div>

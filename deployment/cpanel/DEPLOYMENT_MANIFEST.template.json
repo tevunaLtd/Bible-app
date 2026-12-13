@@ -1,0 +1,14 @@
+{
+  "product": "Shema",
+  "release": {},
+  "artifacts": {},
+  "runtime": {
+    "frontend_document_root": "/home/jjmgscmu/shema.jjmgloballtd.com",
+    "backend_application_root": "/home/jjmgscmu/api.shema.jjmgloballtd.com",
+    "startup_file": "server.js",
+    "node_version": "22.23.5",
+    "database": "jjmgscmu_shema",
+    "deployment_mode": "cPanel GUI only"
+  },
+  "verification": ["/health", "/ready", "/api/health", "/api/ready"]
+}

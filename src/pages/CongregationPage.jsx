@@ -57,14 +57,8 @@ export default function CongregationPage() {
         .limit(5);
       setEvents((eventRows || []).filter(item => branchId ? (!item.branch_id || item.branch_id === branchId) : !item.branch_id));
 
-      const { data: sermonRows } = await supabase
-        .from('sermons')
-        .select('*')
-        .eq('church_id', ch.id)
-        .eq('status', 'published')
-        .order('sermon_date', { ascending: false })
-        .limit(5);
-      setSermons((sermonRows || []).filter(item => branchId ? (!item.branch_id || item.branch_id === branchId) : !item.branch_id));
+      const { data: sermonRows } = await supabase.public.getPublishedSermons(slug, branchId || '');
+      setSermons(sermonRows || []);
 
       async function refreshLiveSession() {
         // MySQL mode uses polling; it keeps remote congregation screens live
@@ -208,7 +202,7 @@ export default function CongregationPage() {
             <div className="space-y-2">
               {sermons.slice(0, 4).map(item => (
                 <article key={item.id} className="flex items-center justify-between gap-4 border-b last:border-0 pb-2 last:pb-0" style={{ borderColor: '#243444' }}>
-                  <div><h2 className="font-sans font-semibold" style={{ color: textCol }}>{item.title}</h2><p className="font-sans text-xs mt-1" style={{ color: muted }}>{item.preacher || 'Church sermon'}</p></div>
+                  <div className="min-w-0"><h2 className="font-sans font-semibold" style={{ color: textCol }}>{item.title}</h2><p className="font-sans text-xs mt-1" style={{ color: muted }}>{item.preacher || 'Church sermon'}</p>{item.media?.map(media => media.storage_url && media.media_type === 'audio' ? <audio key={media.id} controls preload="none" src={media.storage_url} className="mt-3 w-full max-w-sm" /> : null)}{item.transcripts?.[0] && <details className="mt-2"><summary className="font-sans text-xs cursor-pointer" style={{ color: gold }}>Read approved transcript</summary><p className="font-sans text-sm mt-2 whitespace-pre-wrap leading-relaxed" style={{ color: muted }}>{item.transcripts[0].transcript_text}</p></details>}</div>
                   <span className="font-sans text-xs shrink-0" style={{ color: gold }}>{new Date(`${item.sermon_date}T00:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</span>
                 </article>
               ))}

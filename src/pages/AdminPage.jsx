@@ -14,6 +14,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import ShemaBrand from '../components/ShemaBrand';
+import Pagination from '../components/Pagination';
 
 function slugify(s) {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
@@ -154,7 +155,7 @@ function BranchForm({ churches, initial, defaultChurchId, onSave, onCancel }) {
 
 // ── Main AdminPage ────────────────────────────────────────────
 export default function AdminPage() {
-  const { profile, church: myChurch, signOut, refreshProfile } = useAuth();
+  const { profile, activeWorkspace, church: myChurch, signOut, refreshProfile } = useAuth();
   const navigate = useNavigate();
 
   const [tab,      setTab]      = useState('churches');
@@ -168,13 +169,15 @@ export default function AdminPage() {
   const [branchEditing, setBranchEditing] = useState(null);
   const [orgName,  setOrgName]  = useState('');
   const [orgSaving,setOrgSaving]= useState(false);
+  const [page, setPage] = useState(1);
+  const pageSize = 25;
 
   // Redirect operators away from admin
   useEffect(() => {
-    if (profile && !['org_admin','super_admin','church_admin'].includes(profile.role)) {
+    if (profile && !['org_admin','super_admin','church_admin'].includes(profile.role) && activeWorkspace?.type !== 'organisation') {
       navigate('/operator', { replace: true });
     }
-  }, [profile]);
+  }, [profile, activeWorkspace?.type, navigate]);
 
   async function load() {
     if (!profile?.org_id) return;
@@ -245,6 +248,10 @@ export default function AdminPage() {
 
   const SEL = 'bg-[#0d1b2a] border border-[#243444] text-[#c8b89a] font-sans text-xs rounded-lg px-2 py-1.5 focus:outline-none';
   const membershipByUser = new Map(memberships.map(item => [item.user_id, item]));
+  const pagedChurches = churches.slice((page - 1) * pageSize, page * pageSize);
+  const pagedUsers = users.slice((page - 1) * pageSize, page * pageSize);
+  const pagedBranches = branches.slice((page - 1) * pageSize, page * pageSize);
+  useEffect(() => { setPage(1); }, [tab]);
   const branchStaffCount = branchId => memberships.filter(item => item.branch_id === branchId && item.status === 'active').length;
 
   if (loading) return (
@@ -301,7 +308,7 @@ export default function AdminPage() {
               <ChurchForm org={org} onSave={() => { setEditing(null); load(); }} onCancel={() => setEditing(null)} />
             )}
 
-            {churches.map(ch => (
+            {pagedChurches.map(ch => (
               <div key={ch.id}>
                 {editing?.id === ch.id ? (
                   <ChurchForm org={org} initial={ch} onSave={() => { setEditing(null); load(); }} onCancel={() => setEditing(null)} />
@@ -332,6 +339,7 @@ export default function AdminPage() {
                 )}
               </div>
             ))}
+            <Pagination page={page} pageSize={pageSize} total={churches.length} onPage={setPage} label="churches" />
           </div>
         )}
 
@@ -345,7 +353,7 @@ export default function AdminPage() {
               <div className="grid grid-cols-5 gap-4 px-5 py-3 border-b border-[#1e3050] text-[#5a6a7a] font-sans text-xs uppercase tracking-wider">
                 <span>Name / Email</span><span>Role</span><span>Church</span><span>Branch</span><span></span>
               </div>
-              {users.map(u => (
+              {pagedUsers.map(u => (
                 <div key={u.id} className="grid grid-cols-5 gap-4 items-center px-5 py-3 border-b border-[#0f1f2f] last:border-0">
                   <div>
                     <p className="text-[#c8b89a] font-sans text-sm">{u.full_name || '—'}</p>
@@ -365,6 +373,7 @@ export default function AdminPage() {
                   <span />
                 </div>
               ))}
+              <Pagination page={page} pageSize={pageSize} total={users.length} onPage={setPage} label="users" />
             </div>
             <p className="text-[#4a5a6a] font-sans text-xs">
               To add a new operator, ask them to sign up at <span className="text-[#8a9aaa]">{window.location.origin}/login</span>, then assign them to a church here.
@@ -376,7 +385,7 @@ export default function AdminPage() {
           <div className="space-y-4">
             <div className="flex items-center justify-between"><div><h2 className="text-[#c8b89a] font-sans font-semibold">{branches.length} Branch{branches.length !== 1 ? 'es' : ''}</h2><p className="text-[#5a6a7a] font-sans text-xs mt-1">Manage campuses and locations under your church organization.</p></div><button onClick={() => setBranchEditing('new')} className="bg-[#d4af37] hover:bg-[#c4a030] text-[#0d1b2a] font-sans font-semibold px-4 py-2 rounded-lg text-sm">+ Add branch</button></div>
             {branchEditing === 'new' && <BranchForm churches={churches} onSave={() => { setBranchEditing(null); load(); }} onCancel={() => setBranchEditing(null)} />}
-            <div className="space-y-3">{branches.map(branch => { const parent = churches.find(church => church.id === branch.church_id); return branchEditing?.id === branch.id ? <BranchForm key={branch.id} churches={churches} initial={branch} onSave={() => { setBranchEditing(null); load(); }} onCancel={() => setBranchEditing(null)} /> : <div key={branch.id} className="bg-[#0d1b2a] border border-[#1e3050] rounded-xl p-5 flex items-center justify-between gap-4"><div><p className="text-[#f5ead6] font-sans font-semibold">{branch.name} {branch.code && <span className="text-[#5a6a7a] font-normal">· {branch.code}</span>}</p><p className="text-[#8191a2] font-sans text-xs mt-1">{parent?.name || 'Unknown church'}{branch.address ? ` · ${branch.address}` : ''}</p><p className={`font-sans text-xs mt-2 ${branch.is_active ? 'text-green-300' : 'text-red-300'}`}>{branch.is_active ? 'Active' : 'Inactive'} <span className="text-[#5a6a7a]">· {branchStaffCount(branch.id)} assigned staff</span></p></div><div className="flex gap-2"><button onClick={() => setBranchEditing(branch)} className="border border-[#243444] text-[#6a7a8a] hover:text-[#c8b89a] font-sans text-xs px-3 py-1.5 rounded-lg">Edit</button><button onClick={() => toggleBranch(branch)} className="border border-[#243444] text-[#6a7a8a] hover:text-[#d4af37] font-sans text-xs px-3 py-1.5 rounded-lg">{branch.is_active ? 'Deactivate' : 'Activate'}</button></div></div>; })}{!branches.length && branchEditing !== 'new' && <div className="bg-[#0d1b2a] border border-[#1e3050] rounded-xl p-10 text-center text-[#5a6a7a] font-sans text-sm">No branches have been created yet.</div>}</div>
+             <div className="space-y-3">{pagedBranches.map(branch => { const parent = churches.find(church => church.id === branch.church_id); return branchEditing?.id === branch.id ? <BranchForm key={branch.id} churches={churches} initial={branch} onSave={() => { setBranchEditing(null); load(); }} onCancel={() => setBranchEditing(null)} /> : <div key={branch.id} className="bg-[#0d1b2a] border border-[#1e3050] rounded-xl p-5 flex items-center justify-between gap-4"><div><p className="text-[#f5ead6] font-sans font-semibold">{branch.name} {branch.code && <span className="text-[#5a6a7a] font-normal">· {branch.code}</span>}</p><p className="text-[#8191a2] font-sans text-xs mt-1">{parent?.name || 'Unknown church'}{branch.address ? ` · ${branch.address}` : ''}</p><p className={`font-sans text-xs mt-2 ${branch.is_active ? 'text-green-300' : 'text-red-300'}`}>{branch.is_active ? 'Active' : 'Inactive'} <span className="text-[#5a6a7a]">· {branchStaffCount(branch.id)} assigned staff</span></p></div><div className="flex gap-2"><button onClick={() => setBranchEditing(branch)} className="border border-[#243444] text-[#6a7a8a] hover:text-[#c8b89a] font-sans text-xs px-3 py-1.5 rounded-lg">Edit</button><button onClick={() => toggleBranch(branch)} className="border border-[#243444] text-[#6a7a8a] hover:text-[#d4af37] font-sans text-xs px-3 py-1.5 rounded-lg">{branch.is_active ? 'Deactivate' : 'Activate'}</button></div></div>; })}{!branches.length && branchEditing !== 'new' && <div className="bg-[#0d1b2a] border border-[#1e3050] rounded-xl p-10 text-center text-[#5a6a7a] font-sans text-sm">No branches have been created yet.</div>}<Pagination page={page} pageSize={pageSize} total={branches.length} onPage={setPage} label="branches" /></div>
           </div>
         )}
 

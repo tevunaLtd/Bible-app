@@ -2,6 +2,11 @@
 
 > Voice-powered, real-time scripture display system for live church services.
 
+> Current deployment path: the active web application uses the MySQL API in
+> `server/` and can be deployed to cPanel when Node.js Application Manager is
+> enabled. The Electron application in `electron/` remains a separate Windows
+> and macOS desktop build. See [cPanel Deployment](docs/CPANEL_DEPLOYMENT.md).
+
 ---
 
 ## Table of Contents
@@ -882,6 +887,15 @@ npm run build
 Outputs to `dist/`. All assets are hashed for cache-busting. Current bundle: ~462 KB JS / ~23 KB CSS (gzipped: ~131 KB / ~5 KB).
 
 ### Hosting Options
+
+**cPanel with Node.js Application Manager (current MySQL web build)**
+
+The current web build consists of the Vite frontend in `dist/`, the Node/Express
+API in `server/`, and MySQL. Upload `dist/` to the web root and register the API
+as a Node.js application, or serve both through a Node application if the host
+supports that setup. Follow [docs/CPANEL_DEPLOYMENT.md](docs/CPANEL_DEPLOYMENT.md)
+for the required environment variables, database setup, media storage, and
+Stripe webhook configuration.
 
 **Recommended: Vercel or Netlify (static SPA)**
 

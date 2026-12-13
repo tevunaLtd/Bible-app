@@ -2,6 +2,113 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Legacy church-management pages still contain their own navigation header.
+   The organisation workspace already provides the shared shell header, so
+   remove only the nested legacy header when those pages are opened there. */
+.shema-app-shell[data-workspace-type="organisation"] .shema-app-content > div > header {
+  display: none;
+}
+
+/* Organisation workspace pages use the cyan, sans-serif workspace system.
+   Access-control screens are shared with the older platform workspace, so
+   scope this visual correction to organisation access pages only. */
+.shema-app-shell[data-workspace-type="organisation"] .shema-app-content .font-serif {
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.shema-app-shell[data-workspace-type="organisation"] .shema-app-content [class*="text-[#d4af37]"] {
+  color: #8bd6e8 !important;
+}
+
+.shema-app-shell[data-workspace-type="organisation"] .shema-app-content [class*="bg-[#d4af37]"] {
+  background-color: #8bd6e8 !important;
+}
+
+.shema-app-shell[data-workspace-type="organisation"] .shema-app-content [class*="border-[#d4af37]"] {
+  border-color: #8bd6e8 !important;
+}
+
+.shema-app-shell[data-workspace-type="organisation"] .shema-app-content [class*="hover:bg-[#e2bf45]"]:hover {
+  background-color: #a5e5f2 !important;
+}
+
+.shema-app-shell[data-workspace-type="organisation"] .shema-app-content [class*="hover:border-[#d4af37]"]:hover {
+  border-color: #8bd6e8 !important;
+}
+
+.shema-app-shell[data-workspace-type="organisation"] .shema-app-content [class*="text-[#c8b89a]"] {
+  color: #afc2d0 !important;
+}
+
 body {
   font-family: 'EB Garamond', Georgia, serif;
+  background: #151922;
+  color: #F3F5F8;
+}
+
+/* Protected management pages are hosted inside the shared app shell. Their
+   legacy local headers are hidden so the sidebar remains the single source of
+   navigation while each page keeps its existing content and permissions. */
+.shema-app-content > div > header {
+  display: none;
+}
+
+.shema-app-content > div {
+  min-height: calc(100vh - 4rem);
+}
+
+.shema-app-shell,
+.shema-app-shell * {
+  font-family: 'Inter', ui-sans-serif, system-ui, sans-serif;
+}
+
+/* Creation forms keep their actions visible while the form body scrolls. */
+.shema-modal-body > form > div:last-child {
+  position: sticky;
+  bottom: -1.25rem;
+  z-index: 2;
+  margin: 0 -1.25rem -1.25rem;
+  padding: 1rem 1.25rem;
+  border-top: 1px solid #24384C;
+  background: #0D1A27;
+}
+
+.shema-app-shell a,
+.shema-app-shell button,
+.shema-app-shell select,
+.shema-app-shell input,
+.shema-app-shell textarea {
+  transition-property: background-color, border-color, color, box-shadow, opacity;
+  transition-duration: 160ms;
+}
+
+.shema-app-shell select {
+  color-scheme: dark;
+}
+
+.shema-app-shell select option {
+  background: #0B1926;
+  color: #E7EEF5;
+}
+
+.shema-sidebar-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #40566A transparent;
+}
+
+.shema-sidebar-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.shema-sidebar-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.shema-sidebar-scroll::-webkit-scrollbar-thumb {
+  background: #40566A;
+  border-radius: 999px;
+}
+
+.shema-sidebar-scroll::-webkit-scrollbar-thumb:hover {
+  background: #83D3E7;
 }

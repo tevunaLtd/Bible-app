@@ -11,6 +11,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import { exportSessionText } from '../lib/bibleApi';
 import ShemaBrand from '../components/ShemaBrand';
+import Pagination from '../components/Pagination';
 
 export default function ArchivePage() {
   const { profile, church, branch, signOut } = useAuth();
@@ -18,6 +19,8 @@ export default function ArchivePage() {
   const [selected, setSelected] = useState(null);
   const [verses,   setVerses]   = useState([]);
   const [loading,  setLoading]  = useState(true);
+  const [page, setPage] = useState(1);
+  const pageSize = 25;
 
   useEffect(() => {
     if (!church) return;
@@ -57,6 +60,7 @@ export default function ArchivePage() {
   }
 
   const gold = church?.primary_color || '#d4af37';
+  const pagedSermons = sermons.slice((page - 1) * pageSize, page * pageSize);
 
   return (
     <div className="min-h-screen bg-[#0a1520] text-[#f5ead6] flex flex-col">
@@ -84,7 +88,7 @@ export default function ArchivePage() {
             {!loading && sermons.length === 0 && (
               <p className="text-[#4a5a6a] font-sans text-sm text-center py-8 italic">No sermons archived yet.</p>
             )}
-            {sermons.map(s => {
+            {pagedSermons.map(s => {
               const count = s.sermon_verses?.[0]?.count ?? 0;
               const isSelected = selected?.id === s.id;
               return (
@@ -98,12 +102,13 @@ export default function ArchivePage() {
                       {new Date(s.sermon_date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}
                     </span>
                     <span className="text-[#3a4a5a] font-sans text-xs">{count} verse{count !== 1 ? 's' : ''} · {String(s.status || 'draft').replaceAll('_', ' ')}</span>
-                  </div>
+           </div>
                   {s.preacher && <p className="text-[#3a4a5a] font-sans text-xs mt-0.5">{s.preacher}</p>}
                 </div>
               );
             })}
-          </div>
+           </div>
+           {sermons.length > 0 && <Pagination page={page} pageSize={pageSize} total={sermons.length} onPage={setPage} label="sermons" />}
         </aside>
 
         {/* Verse detail */}

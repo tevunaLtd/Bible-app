@@ -15,6 +15,7 @@ function EyeIcon({ visible }) {
 
 export default function ResetPasswordPage() {
   const navigate = useNavigate();
+  const resetToken = new URLSearchParams(window.location.search).get('token') || '';
   const [hasSession, setHasSession] = useState(false);
   const [checking, setChecking] = useState(true);
   const [password, setPassword] = useState('');
@@ -28,6 +29,12 @@ export default function ResetPasswordPage() {
 
   useEffect(() => {
     let active = true;
+
+    if (resetToken) {
+      setHasSession(true);
+      setChecking(false);
+      return undefined;
+    }
 
     supabase.auth.getSession().then(({ data: { session } }) => {
       if (active) {
@@ -47,7 +54,7 @@ export default function ResetPasswordPage() {
       active = false;
       subscription.unsubscribe();
     };
-  }, []);
+  }, [resetToken]);
 
   async function handleSubmit(event) {
     event.preventDefault();
@@ -62,10 +69,12 @@ export default function ResetPasswordPage() {
     }
 
     setSaving(true);
-    const { error: updateError } = await supabase.auth.updateUser({ password });
-    if (updateError) setError(updateError.message);
+    const result = resetToken
+      ? await supabase.auth.completePasswordReset({ token: resetToken, password, confirm_password: confirmPassword })
+      : await supabase.auth.updateUser({ password });
+    if (result.error) setError(result.error.message);
     else {
-      await supabase.auth.signOut();
+      if (!resetToken) await supabase.auth.signOut();
       setDone(true);
     }
     setSaving(false);

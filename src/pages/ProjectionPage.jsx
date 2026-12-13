@@ -14,6 +14,8 @@
 import { useState, useEffect } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
+import { createPresentationChannel, isCurrentPresentationMessage } from '../lib/presentationSession';
+import AudienceRenderer from '../components/AudienceRenderer';
 
 const FONT_CLAMP = [
   'clamp(1.1rem, 2.5vw, 2.8rem)',
@@ -34,30 +36,60 @@ export default function ProjectionPage() {
   const { id: churchId } = useParams();
   const [params]         = useSearchParams();
   const branchId         = params.get('branch');
+  const workspaceId      = params.get('workspace') || churchId || 'local';
+  const sessionId         = params.get('session') || 'ad-hoc';
   const fsSetting = Math.min(5, Math.max(1, parseInt(params.get('fontSize') || '3', 10)));
 
   const [church,  setChurch]  = useState(null);
   const [content, setContent] = useState(null); // { type, ...fields }
   const [visible, setVisible] = useState(false);
+  const [mediaSrc, setMediaSrc] = useState('');
+  const [theme, setTheme] = useState(null);
 
   // BroadcastChannel — instant updates from operator tab (works in local mode)
   useEffect(() => {
-    const bc = new BroadcastChannel('bible-live');
+    const bc = createPresentationChannel(workspaceId, sessionId);
+    if (!bc) return undefined;
+    let revision = 0;
     bc.onmessage = ({ data }) => {
-      if (data.type === 'clear') {
+      if (!isCurrentPresentationMessage(data, { workspaceId, sessionId, revision })) return;
+      revision = Number(data.state_revision || revision);
+      const payload = data.payload || data;
+      if (payload.type === 'clear') {
         setVisible(false);
         setTimeout(() => setContent(null), 500);
-      } else if (data.type === 'verse') {
-        show({ type: 'verse', ...data.verse });
-      } else if (data.type === 'song') {
-        show({ type: 'song', title: data.title, artist: data.artist, sectionLabel: data.sectionLabel, lyrics: data.lyrics });
-      } else if (data.type === 'announcement') {
-        show({ type: 'announcement', title: data.title, body: data.body });
+      } else if (payload.type === 'blackout') {
+        setVisible(false);
+        setTimeout(() => setContent(null), 500);
+      } else if (payload.type === 'live' && payload.content) {
+        if (payload.theme) setTheme(payload.theme);
+        show(payload.content);
+      } else if (payload.type === 'restore' && payload.content) {
+        if (payload.theme) setTheme(payload.theme);
+        show(payload.content);
+      } else if (payload.type === 'verse') {
+        show({ type: 'verse', ...payload.verse });
+      } else if (payload.type === 'song') {
+        show({ type: 'song', title: payload.title, artist: payload.artist, sectionLabel: payload.sectionLabel, lyrics: payload.lyrics });
+      } else if (payload.type === 'announcement') {
+        show({ type: 'announcement', title: payload.title, body: payload.body });
+      } else if (payload.type === 'media') {
+        show({ type: 'media', title: payload.title, mediaType: payload.mediaType, storageUrl: payload.storageUrl, sourceUrl: payload.sourceUrl, presentationConfig: payload.presentationConfig || {} });
+      } else if (payload.type === 'theme' && payload.theme) {
+        setTheme(payload.theme);
       }
     };
     return () => bc.close();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [workspaceId, sessionId]);
+
+  useEffect(() => {
+    let objectUrl = '';
+    if (!content?.storageUrl || !String(content.storageUrl).startsWith('/api/')) { setMediaSrc(content?.storageUrl || ''); return undefined; }
+    const token = localStorage.getItem('shema_mysql_access_token');
+    fetch(content.storageUrl, { headers: token ? { Authorization: `Bearer ${token}` } : {} }).then(response => response.ok ? response.blob() : Promise.reject(new Error('Media unavailable'))).then(blob => { objectUrl = URL.createObjectURL(blob); setMediaSrc(objectUrl); }).catch(() => setMediaSrc(''));
+    return () => { if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [content?.storageUrl]);
 
   // Supabase realtime — for cloud mode (remote projection screens)
   useEffect(() => {
@@ -112,14 +144,40 @@ export default function ProjectionPage() {
     };
   }, [churchId, branchId]);
 
+  // Session polling makes a newly opened or reconnected projection screen
+  // converge to the operator's current state even when it missed a channel event.
+  useEffect(() => {
+    if (!sessionId || sessionId === 'ad-hoc') return undefined;
+    let cancelled = false;
+    async function syncSession() {
+      const result = await supabase.voicePresentation.getSession(sessionId);
+      if (cancelled || result.error) return;
+      const state = result.data?.state || {};
+      if (state.theme) setTheme(state.theme);
+      if (state.output_status === 'cleared' || state.output_status === 'blackout' || !state.live) {
+        setVisible(false);
+        setTimeout(() => { if (!cancelled) setContent(null); }, 300);
+      } else if (state.live) {
+        const live = state.live;
+        show(live.type ? live : { type: 'verse', ...live });
+      }
+    }
+    syncSession();
+    const timer = setInterval(syncSession, 2000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [sessionId]);
+
   function show(c) {
-    setVisible(false);
-    setTimeout(() => { setContent(c); setVisible(true); }, 400);
+    // Audience output is a steady display. Do not fade/restart the slide on
+    // every polling tick or when the same committed state is received again.
+    setContent(c);
+    setVisible(true);
   }
 
-  const gold    = church?.primary_color || '#d4af37';
-  const bg      = church?.bg_color      || '#0d1b2a';
-  const textCol = church?.text_color    || '#f5ead6';
+  const gold    = theme?.accent_color || church?.primary_color || '#d4af37';
+  const bg      = theme?.background_color || church?.bg_color || '#0d1b2a';
+  const textCol = theme?.text_color || church?.text_color || '#f5ead6';
+  const fontFamily = theme?.font_family || 'Georgia, serif';
 
   const fontClamp = FONT_CLAMP[fsSetting - 1];
   const refClamp  = REF_CLAMP[fsSetting - 1];
@@ -133,9 +191,10 @@ export default function ProjectionPage() {
   return (
     <div
       className="min-h-screen flex items-center justify-center overflow-hidden select-none"
-      style={{ background: bg, color: textCol }}
+      style={{ background: bg, color: textCol, fontFamily, backgroundImage: theme?.background_url ? `linear-gradient(${theme.overlay_color || '#00000044'}, ${theme.overlay_color || '#00000044'}), url(${theme.background_url})` : undefined, backgroundSize: 'cover', backgroundPosition: 'center' }}
     >
-      <div className="text-center px-16 max-w-[88vw] w-full" style={transition}>
+      <AudienceRenderer content={content} outputStatus={content ? 'live' : 'cleared'} theme={theme} church={church} fontSize={fsSetting} mediaSrc={mediaSrc} />
+      <div className="text-center px-16 max-w-[88vw] w-full" style={{ ...transition, display: 'none' }}>
 
         {/* ── Verse ──────────────────────────────────────────── */}
         {content?.type === 'verse' && (() => {
@@ -151,7 +210,7 @@ export default function ProjectionPage() {
                 {content.translationName}
               </p>
               {isMulti ? (
-                <div className="space-y-5 font-serif leading-relaxed" style={{ fontSize: fontClamp }}>
+                <div className="space-y-5 leading-relaxed" style={{ fontSize: fontClamp, fontFamily }}>
                   {content.verses.map(v => (
                     <p key={v.verseNumber}>
                       <sup style={{ fontSize: '0.42em', verticalAlign: 'super', marginRight: '0.35em', color: '#6a7a8a' }}>
@@ -162,7 +221,7 @@ export default function ProjectionPage() {
                   ))}
                 </div>
               ) : (
-                <p className="font-serif leading-relaxed" style={{ fontSize: fontClamp }}>
+                <p className="leading-relaxed" style={{ fontSize: fontClamp, fontFamily }}>
                   "{content.text}"
                 </p>
               )}
@@ -183,7 +242,7 @@ export default function ProjectionPage() {
                 {content.sectionLabel}
               </p>
             )}
-            <p className="font-serif leading-relaxed whitespace-pre-line" style={{ fontSize: fontClamp }}>
+            <p className="leading-relaxed whitespace-pre-line" style={{ fontSize: fontClamp, fontFamily }}>
               {content.lyrics}
             </p>
             {content.artist && (
@@ -203,12 +262,23 @@ export default function ProjectionPage() {
               {content.title}
             </p>
             {content.body && (
-              <p className="font-serif leading-relaxed whitespace-pre-line"
-                 style={{ fontSize: `clamp(1.2rem, 3vw, 3rem)`, color: textCol }}>
+              <p className="leading-relaxed whitespace-pre-line"
+                 style={{ fontSize: `clamp(1.2rem, 3vw, 3rem)`, color: textCol, fontFamily }}>
                 {content.body}
               </p>
             )}
           </>
+        )}
+
+        {content?.type === 'media' && (
+          <div className="w-full flex flex-col items-center gap-5">
+            {['image', 'background'].includes(content.mediaType) && mediaSrc && <img src={mediaSrc} alt={content.title} className="max-h-[78vh] max-w-[90vw] object-contain" />}
+            {content.mediaType === 'video' && mediaSrc && <video src={mediaSrc} controls autoPlay className="max-h-[78vh] max-w-[90vw]" />}
+            {content.mediaType === 'audio' && <><div className="text-6xl" style={{ color: gold }}>♫</div><audio src={mediaSrc} controls autoPlay className="w-full max-w-2xl" /></>}
+            {content.mediaType === 'youtube' && content.sourceUrl && <iframe title={content.title} src={content.sourceUrl.replace('watch?v=', 'embed/')} className="aspect-video w-full max-w-5xl" allow="autoplay; encrypted-media; picture-in-picture" allowFullScreen />}
+            {content.mediaType === 'slide' && <div className="flex min-h-[55vh] w-full max-w-5xl flex-col items-center justify-center rounded-2xl px-12 text-center" style={{ background: content.presentationConfig?.background || '#17394A', color: content.presentationConfig?.textColor || textCol }}><p className="font-sans font-bold" style={{ fontSize: `clamp(2rem, 5vw, 5.5rem)` }}>{content.presentationConfig?.title || content.title}</p><p className="mt-4 font-serif" style={{ fontSize: `clamp(1.2rem, 3vw, 3rem)` }}>{content.presentationConfig?.body}</p></div>}
+            {content.mediaType === 'countdown' && <div className="text-center"><p className="font-sans uppercase tracking-widest" style={{ fontSize: refClamp, color: gold }}>{content.presentationConfig?.heading || content.title}</p><p className="mt-5 font-sans font-bold" style={{ fontSize: `clamp(4rem, 15vw, 14rem)` }}>{content.presentationConfig?.seconds || 0}</p><p className="font-serif" style={{ fontSize: `clamp(1rem, 2vw, 2rem)` }}>{content.presentationConfig?.footer}</p></div>}
+          </div>
         )}
 
         {/* ── Idle ───────────────────────────────────────────── */}
@@ -227,22 +297,22 @@ export default function ProjectionPage() {
         )}
       </div>
 
-      {/* LIVE indicator */}
-      <div className="fixed top-4 right-4 flex items-center gap-1.5 bg-black/40 backdrop-blur-sm px-2.5 py-1 rounded-full pointer-events-none">
+      {/* LIVE indicator — only show while a slide is actually published. */}
+      {false && content && <div className="fixed top-4 right-4 flex items-center gap-1.5 bg-black/40 backdrop-blur-sm px-2.5 py-1 rounded-full pointer-events-none">
         <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
         <span className="font-sans text-[10px] font-bold uppercase tracking-widest text-red-400">Live</span>
-      </div>
+      </div>}
 
       {/* Watermark */}
-      <div className="fixed bottom-5 left-7 flex items-center gap-1.5 font-serif"
+      {false && <div className="fixed bottom-5 left-7 flex items-center gap-1.5 font-serif"
            style={{ fontSize: '0.7rem', color: gold, opacity: 0.7 }}>
         <span aria-hidden="true">✝</span>
         <span>Shema</span>
-      </div>
-      <div className="fixed bottom-5 right-7 font-sans uppercase tracking-widest"
+      </div>}
+      {false && <div className="fixed bottom-5 right-7 font-sans uppercase tracking-widest"
            style={{ fontSize: '0.55rem', color: '#16222e' }}>
         {church?.name || 'Bible Display'}
-      </div>
+      </div>}
     </div>
   );
 }

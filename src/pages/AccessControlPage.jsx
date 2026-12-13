@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import ShemaBrand from '../components/ShemaBrand';
+import Pagination from '../components/Pagination';
 
 const ROLES = [
   'super_admin', 'org_admin', 'church_admin', 'branch_admin', 'operator', 'pastor',
@@ -41,6 +42,8 @@ export default function AccessControlPage() {
   const [form, setForm] = useState({ full_name: '', email: '', password: '', confirm: '', role: 'org_admin', org_id: '', church_id: '', branch_id: '' });
   const [branchRole, setBranchRole] = useState('member');
   const [branchChoice, setBranchChoice] = useState('');
+  const [userPage, setUserPage] = useState(1);
+  const userPageSize = 25;
 
   function showNotice(type, message) {
     setNotice({ type, message });
@@ -78,6 +81,7 @@ export default function AccessControlPage() {
 
   const profileById = useMemo(() => new Map(profiles.map(item => [item.id, item])), [profiles]);
   const userRows = useMemo(() => users.map(user => ({ ...user, ...profileById.get(user.id) })), [users, profileById]);
+  const pagedUserRows = useMemo(() => userRows.slice((userPage - 1) * userPageSize, userPage * userPageSize), [userRows, userPage]);
   const selectedUser = userRows.find(item => item.id === selectedUserId) || null;
   const selectedOrgChurches = churches.filter(church => !form.org_id || church.org_id === form.org_id);
   const selectedChurchBranches = branches.filter(branch => branch.church_id === form.church_id);
@@ -87,6 +91,7 @@ export default function AccessControlPage() {
 
   useEffect(() => setRoleDraft(new Set(selectedRolePermissionIds)), [selectedRolePermissionIds]);
   useEffect(() => setUserDraft(new Set(selectedUserPermissionIds)), [selectedUserPermissionIds]);
+  useEffect(() => setUserPage(1), [userRows.length]);
 
   useEffect(() => {
     const current = memberships.find(item => item.user_id === selectedUserId);
@@ -205,7 +210,7 @@ export default function AccessControlPage() {
 
         <section className={`${CARD} overflow-hidden`}>
           <div className="p-6 border-b border-[#1e3050] flex items-center justify-between gap-4"><div><p className="text-[#d4af37] font-sans text-[10px] uppercase tracking-wider">Identity directory</p><h2 className="font-serif text-2xl mt-1">Users and base roles</h2></div><span className="text-[#5a6a7a] font-sans text-xs">{userRows.length} account{userRows.length === 1 ? '' : 's'}</span></div>
-          <div className="overflow-x-auto"><table className="w-full text-left"><thead className="bg-[#0b1825] text-[#718397] font-sans text-[10px] uppercase tracking-wider"><tr><th className="px-5 py-3">User</th><th className="px-5 py-3">Scope</th><th className="px-5 py-3">Role</th><th className="px-5 py-3">Direct permissions</th></tr></thead><tbody>{userRows.map(user => { const membership = memberships.find(item => item.user_id === user.id); const branch = branches.find(item => item.id === membership?.branch_id); return <tr key={user.id} className={`border-t border-[#15283a] hover:bg-[#102133] ${selectedUserId === user.id ? 'bg-[#11283b]' : ''}`}><td className="px-5 py-4"><p className="text-[#f5ead6] font-sans text-sm">{user.full_name || 'Unnamed user'}</p><p className="text-[#8191a2] font-sans text-xs">{user.email}</p></td><td className="px-5 py-4 text-[#c8b89a] font-sans text-xs">{organizations.find(org => org.id === user.org_id)?.name || 'Platform'}{user.church_id ? ` · ${churches.find(church => church.id === user.church_id)?.name || 'Church'}` : ''}{branch ? ` · ${branch.name}` : ''}</td><td className="px-5 py-4"><select value={user.role || 'operator'} onChange={event => changeRole(user, event.target.value)} className="bg-[#09131e] border border-[#243444] text-[#c8b89a] rounded-lg px-2 py-1.5 text-xs font-sans">{ROLES.map(role => <option key={role} value={role}>{label(role)}</option>)}</select></td><td className="px-5 py-4"><button onClick={() => setSelectedUserId(user.id)} className={`text-xs font-sans ${selectedUserId === user.id ? 'text-[#d4af37]' : 'text-[#8191a2] hover:text-[#f5ead6]'}`}>{selectedUserId === user.id ? 'Editing below' : 'Manage overrides →'}</button></td></tr>; })}</tbody></table></div>
+          <div className="overflow-x-auto"><table className="w-full text-left"><thead className="bg-[#0b1825] text-[#718397] font-sans text-[10px] uppercase tracking-wider"><tr><th className="px-5 py-3">User</th><th className="px-5 py-3">Scope</th><th className="px-5 py-3">Role</th><th className="px-5 py-3">Direct permissions</th></tr></thead><tbody>{pagedUserRows.map(user => { const membership = memberships.find(item => item.user_id === user.id); const branch = branches.find(item => item.id === membership?.branch_id); return <tr key={user.id} className={`border-t border-[#15283a] hover:bg-[#102133] ${selectedUserId === user.id ? 'bg-[#11283b]' : ''}`}><td className="px-5 py-4"><p className="text-[#f5ead6] font-sans text-sm">{user.full_name || 'Unnamed user'}</p><p className="text-[#8191a2] font-sans text-xs">{user.email}</p></td><td className="px-5 py-4 text-[#c8b89a] font-sans text-xs">{organizations.find(org => org.id === user.org_id)?.name || 'Platform'}{user.church_id ? ` · ${churches.find(church => church.id === user.church_id)?.name || 'Church'}` : ''}{branch ? ` · ${branch.name}` : ''}</td><td className="px-5 py-4"><select value={user.role || 'operator'} onChange={event => changeRole(user, event.target.value)} className="bg-[#09131e] border border-[#243444] text-[#c8b89a] rounded-lg px-2 py-1.5 text-xs font-sans">{ROLES.map(role => <option key={role} value={role}>{label(role)}</option>)}</select></td><td className="px-5 py-4"><button onClick={() => setSelectedUserId(user.id)} className={`text-xs font-sans ${selectedUserId === user.id ? 'text-[#d4af37]' : 'text-[#8191a2] hover:text-[#f5ead6]'}`}>{selectedUserId === user.id ? 'Editing below' : 'Manage overrides →'}</button></td></tr>; })}</tbody></table></div><Pagination page={userPage} pageSize={userPageSize} total={userRows.length} onPage={setUserPage} label="accounts" />
         </section>
 
         <section className={`${CARD} p-6`}>

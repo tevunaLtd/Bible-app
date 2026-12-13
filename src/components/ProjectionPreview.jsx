@@ -9,10 +9,11 @@
  *   onClear      — () => void
  *   onOpen       — () => void  (opens full-screen window)
  */
-export default function ProjectionPreview({ verse, church, fontSize = 3, onFontChange, onClear, onOpen, isProjecting = false }) {
-  const gold    = church?.primary_color || '#d4af37';
-  const bg      = church?.bg_color      || '#0d1b2a';
-  const textCol = church?.text_color    || '#f5ead6';
+export default function ProjectionPreview({ verse, church, theme, fontSize = 3, onFontChange, onClear, onOpen, isProjecting = false }) {
+  const gold    = theme?.accent_color || church?.primary_color || '#d4af37';
+  const bg      = theme?.background_color || church?.bg_color || '#0d1b2a';
+  const textCol = theme?.text_color || church?.text_color || '#f5ead6';
+  const fontFamily = theme?.font_family || 'Georgia, serif';
   const isMulti = verse?.verses?.length > 1;
 
   // Map 1-5 scale to em values for the scaled-down preview
@@ -102,7 +103,7 @@ export default function ProjectionPreview({ verse, church, fontSize = 3, onFontC
 
                   {isMulti ? (
                     <div style={{
-                      color: textCol, fontFamily: 'Georgia, serif',
+                      color: textCol, fontFamily,
                       fontSize: fs, lineHeight: 1.55, textAlign: 'center',
                       overflowY: 'auto', maxHeight: '72%', width: '100%',
                     }}>
@@ -115,7 +116,7 @@ export default function ProjectionPreview({ verse, church, fontSize = 3, onFontC
                     </div>
                   ) : (
                     <p style={{
-                      color: textCol, fontFamily: 'Georgia, serif',
+                      color: textCol, fontFamily,
                       fontSize: fs, lineHeight: 1.55, textAlign: 'center',
                     }}>
                       "{verse.text}"

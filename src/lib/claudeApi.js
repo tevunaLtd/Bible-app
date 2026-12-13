@@ -23,6 +23,7 @@ function parseJson(text) {
  * Returns { references: [{ raw, book, chapter, verseStart, verseEnd, confidence, isPartial }] }
  */
 export async function claudeDetectReferences(anthropicKey, transcriptContext, passageContext, chunk) {
+  if (!anthropicKey) return { references: [] };
   const res = await fetch(ANTHROPIC_API, {
     method:  'POST',
     headers: HEADERS(anthropicKey),
@@ -47,6 +48,7 @@ export async function claudeDetectReferences(anthropicKey, transcriptContext, pa
  * tag must be one of the keys in XREF_TAG_COLORS.
  */
 export async function claudeGenerateCrossRefs(anthropicKey, reference, verseText) {
+  if (!anthropicKey) return { crossReferences: [] };
   const res = await fetch(ANTHROPIC_API, {
     method:  'POST',
     headers: HEADERS(anthropicKey),

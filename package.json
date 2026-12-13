@@ -6,10 +6,30 @@
   "scripts": {
     "dev": "vite",
     "api": "node server/index.mjs",
+    "seed:mobile-demo": "node server/seed-mobile-demo.mjs",
     "build": "vite build",
-    "preview": "vite preview"
+    "test:api": "node tests/run-api-contracts.mjs",
+    "test:voice": "node tests/voice-engine.test.mjs",
+    "test:voice-local": "node tests/local-speech-provider.test.mjs",
+    "test:whisper-config": "node tests/whisper-model-registry.test.mjs",
+    "test:scripture": "node tests/scripture-engine-corpus.test.mjs",
+    "test:hardening": "node tests/scripture-engine-hardening.test.mjs",
+    "test:presentation": "node --test tests/presentation-contracts.test.mjs tests/presentation-content.test.mjs",
+    "test:service-planner": "node --test tests/service-planner-contracts.test.mjs",
+    "test:recurrence": "node --test tests/recurrence-contracts.test.mjs",
+    "migrate": "node server/migrate.mjs",
+    "generate:recurring-services": "node server/generate-recurring-services.mjs",
+    "create:superadmin": "node server/create-superadmin.mjs",
+    "release:cpanel": "node scripts/package-cpanel.mjs",
+    "preview": "vite preview",
+    "desktop:dev": "concurrently -k \"npm run dev\" \"npm run api\" \"electron electron/main.cjs --dev\"",
+    "desktop:build": "npm run build && electron-builder",
+    "desktop:dist:win": "npm run build && electron-builder --win nsis",
+    "desktop:dist:mac": "npm run build && electron-builder --mac dmg"
   },
   "dependencies": {
+    "@huggingface/transformers": "^4.3.2",
+    "@lichess-org/vosk-browser": "^0.0.3",
     "@supabase/supabase-js": "^2.105.1",
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.6",
@@ -17,17 +37,62 @@
     "express": "^5.3.0",
     "jsonwebtoken": "^9.0.3",
     "mysql2": "^3.24.6",
+    "nodemailer": "^10.6.2",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
-    "react-router-dom": "^7.14.2"
+    "react-router-dom": "^7.14.2",
+    "stripe": "^23.2.0",
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "@playwright/test": "^1.59.1",
     "@vitejs/plugin-react": "^4.2.0",
     "autoprefixer": "^10.4.16",
     "concurrently": "^10.0.7",
+    "electron": "^38.3.0",
+    "electron-builder": "^26.0.12",
     "postcss": "^8.4.32",
     "tailwindcss": "^3.4.0",
     "vite": "^5.0.8"
+  },
+  "main": "electron/main.cjs",
+  "build": {
+    "appId": "com.shemabible.voice",
+    "productName": "Shema Bible Voice",
+    "asar": true,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "Shema-Bible-Voice-Setup-${version}.${ext}"
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.education",
+      "artifactName": "Shema-Bible-Voice-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Shema Bible Voice"
+    }
   }
 }
